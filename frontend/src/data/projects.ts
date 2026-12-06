@@ -11,6 +11,8 @@ import { DescJdr } from '../components/Project/DescJdr';
 import { DescIrlRpg } from '../components/Project/DescIrlRpg';
 import { DescN8n } from '../components/Project/DescN8n';
 import { DescAudit } from '../components/Project/DescAudit';
+import { DescJarvis } from '../components/Project/DescJarvis';
+import { Desc6495prod } from '../components/Project/Desc6495prod';
 
 export type Session = {
   id: string
@@ -114,11 +116,23 @@ export const projects: Project[] = [
     description: DescInfoscope(),
     status: 'en-cours',
   }),
+  P('6495prod — site vitrine', 'Web', {
+    slug: '6495prod',
+    tags: ["React", "TypeScript", "Vite", "Tailwind", "SEO", "Docker", "nginx"],
+    description: Desc6495prod(),
+    github: 'https://github.com/SomathSatou/6495prod',
+    link: 'https://6495prod.com',
+  }),
 
   // Automatisation
   P('N8N', 'Automatisation', {
     tags: ["n8n", "Workflows", "Mailing", "Self-hosted"],
     description: DescN8n()
+  }),
+  P('Jarvis — assistant vocal', 'Automatisation', {
+    tags: ["FastAPI", "Ollama", "Qwen3", "Open WebUI", "Tailscale", "Agent IA", "Sécurité"],
+    description: DescJarvis(),
+    status: 'en-cours',
   }),
 
   // Sécurité
