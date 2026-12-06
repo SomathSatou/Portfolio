@@ -166,12 +166,13 @@ Les descriptions riches sont des composants React dans `components/Project/Desc*
 
 ## Cookies & analytics
 
-- **Microsoft Clarity** est utilisé pour l'analyse d'audience (gratuit).
-- Le script Clarity n'est chargé que si la catégorie **Analytics** est acceptée via le centre de préférences cookies (`CookieConsent` + `ClarityLoader`).
+- **Microsoft Clarity** et **Matomo self-hosted** (`https://matomo.automia.org`, site id = 2) sont utilisés pour l'analyse d'audience.
+- Les scripts ne sont chargés que si la catégorie **Analytics** est acceptée via le centre de préférences cookies (`CookieConsent` + `ClarityLoader` + `MatomoLoader`).
 - Le consentement est stocké dans `localStorage` sous la clé `cookieConsent`.
 - Catégories : Nécessaires, Fonctionnels, Analytics.
 - Le signal `navigator.doNotTrack` désactive Analytics par défaut.
-- Config : définir `VITE_CLARITY_PROJECT_ID` dans `frontend/.env` (voir `frontend/.env.example`).
+- Matomo tourne en mode **sans cookies** (`disableCookies`) ; les routes hash (`#/…`) sont trackées via `discardHashTag(false)` + `hashchange`.
+- Config : définir `VITE_CLARITY_PROJECT_ID`, `VITE_MATOMO_URL` et `VITE_MATOMO_SITE_ID` dans `frontend/.env` (voir `frontend/.env.example`).
 
 ## Deployment
 
