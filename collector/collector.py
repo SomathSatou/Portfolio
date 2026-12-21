@@ -972,11 +972,14 @@ class Collector:
         for (cidr,) in self.conn.execute(
                 'SELECT cidr FROM whitelist WHERE active=1'):
             try:
-                entries.add(str(ipaddress.ip_network(cidr, strict=False)))
+                net = ipaddress.ip_network(cidr, strict=False)
+                if net.version == 4:
+                    entries.add(str(net))
             except ValueError:
                 pass
         for net in self.github_actions_nets():
-            entries.add(str(net))
+            if net.version == 4:
+                entries.add(str(net))
         cutoff = (datetime.now(tz=timezone.utc)
                   - __import__('datetime').timedelta(days=90)).isoformat()
         for (ip,) in self.conn.execute(
@@ -984,7 +987,8 @@ class Collector:
                 'WHERE ip IS NOT NULL AND ip != ? AND login_at > ?',
                 ('', cutoff)):
             try:
-                if ipaddress.ip_address(ip).is_global:
+                addr = ipaddress.ip_address(ip)
+                if addr.version == 4 and addr.is_global:
                     entries.add(ip)
             except ValueError:
                 pass
@@ -1014,7 +1018,8 @@ class Collector:
         drop_rule = ['-p', 'tcp', '--dport', '22', '-j', 'DROP']
         if mode == 'on':
             entries = sorted(self.allow_entries())
-            lines = [f'create {IPSET_ALLOW}_tmp hash:net -exist']
+            lines = [f'create {IPSET_ALLOW}_tmp hash:net -exist',
+                     f'create {IPSET_ALLOW} hash:net -exist']
             lines += [f'add {IPSET_ALLOW}_tmp {e} -exist' for e in entries]
             lines += [f'swap {IPSET_ALLOW}_tmp {IPSET_ALLOW}',
                       f'destroy {IPSET_ALLOW}_tmp']
