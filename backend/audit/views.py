@@ -361,13 +361,24 @@ class KnockView(APIView):
         if not ip:
             return Response({'detail': 'IP du visiteur indéterminée.'},
                             status=status.HTTP_400_BAD_REQUEST)
+        # Le collecteur peut garder le lock SQLite pendant un gros cycle :
+        # on retente plusieurs fois — le knock est le chemin de secours.
         from django.db import connections
-        with connections['audit'].cursor() as cur:
-            updated = cur.execute(
-                "UPDATE whitelist SET cidr=?, last_knock_at=? "
-                "WHERE token=? AND active=1 AND kind='knock'",
-                (f'{ip}/32' if '.' in ip else f'{ip}/128',
-                 timezone.now().isoformat(), token)).rowcount
+        updated = 0
+        for attempt in range(6):
+            try:
+                with connections['audit'].cursor() as cur:
+                    updated = cur.execute(
+                        "UPDATE whitelist SET cidr=?, last_knock_at=? "
+                        "WHERE token=? AND active=1 AND kind='knock'",
+                        (f'{ip}/32' if '.' in ip else f'{ip}/128',
+                         timezone.now().isoformat(), token)).rowcount
+                break
+            except OperationalError:
+                if attempt == 5:
+                    raise
+                import time as _t
+                _t.sleep(3)
         if not updated:
             return Response({'detail': 'knock inconnu ou désactivé.'},
                             status=status.HTTP_404_NOT_FOUND)

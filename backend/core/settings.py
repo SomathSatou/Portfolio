@@ -161,7 +161,7 @@ else:
 DATABASES['audit'] = {
     'ENGINE': 'django.db.backends.sqlite3',
     'NAME': os.getenv('AUDIT_DB_PATH', str(BASE_DIR / 'audit_data' / 'audit.db')),
-    'OPTIONS': {'timeout': 20},
+    'OPTIONS': {'timeout': 60},
 }
 
 DATABASE_ROUTERS = ['audit.routers.AuditRouter']
