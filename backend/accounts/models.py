@@ -34,3 +34,35 @@ class EmailVerification(models.Model):
 
     def __str__(self):
         return f"EmailVerification({self.user.username}, verified={self.verified_at is not None})"
+
+
+class Application(models.Model):
+    """Une solution web hébergée sur le VPS (authz + portail d'accès).
+
+    La jointure `users` fait office de table d'autorisation : un utilisateur
+    n'accède à une application `protected` que s'il y figure (les comptes
+    `is_staff`/`is_superuser` contournent le contrôle — administrateurs).
+    """
+
+    slug = models.SlugField(max_length=48, unique=True)
+    name = models.CharField(max_length=96)
+    domain = models.CharField(max_length=128)
+    url = models.URLField(max_length=256)
+    description = models.CharField(max_length=255, blank=True)
+    protected = models.BooleanField(
+        default=True,
+        help_text="Soumise au gate nginx auth_request",
+    )
+    active = models.BooleanField(default=True)
+    users = models.ManyToManyField(
+        User,
+        related_name='authorized_applications',
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return f"{self.name} ({self.domain})"

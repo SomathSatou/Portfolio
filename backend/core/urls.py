@@ -16,6 +16,7 @@ Including another URLconf
 """
 import mimetypes
 
+from accounts.authz import authz_denied
 from django.conf import settings
 from django.contrib import admin
 from django.http import HttpResponse
@@ -49,6 +50,7 @@ def frontend_file(request, path):
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path('interdit/', authz_denied, name='authz-denied'),
     path('api/', include('api.urls')),
     path('api/auth/', include('accounts.urls')),
     path('api/jdr/', include('jdr.urls')),

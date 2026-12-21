@@ -229,3 +229,75 @@ class AuditAuthStateCommandTests(TestCase):
         self.assertIn('database', output)
         self.assertIn('users', output)
         self.assertIn('migrations', output)
+
+
+class AuthzCheckTests(APITestCase):
+    """Gate nginx auth_request : /api/auth/check/?X-App=<slug>."""
+
+    def setUp(self):
+        from accounts.models import Application
+        self.app_public = Application.objects.create(
+            slug='public-app', name='Public', domain='a.example.org',
+            url='https://a.example.org', protected=False,
+        )
+        self.app_protected = Application.objects.create(
+            slug='pro-app', name='Pro', domain='b.example.org',
+            url='https://b.example.org', protected=True,
+        )
+        self.user = User.objects.create_user(username='alice', email='a@x.org', password='pw')
+        self.staff = User.objects.create_user(username='boss', email='b@x.org', password='pw', is_staff=True)
+
+    def test_unknown_app_returns_404(self):
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='nope')
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_unprotected_app_allows_anonymous(self):
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='public-app')
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_protected_app_denies_anonymous(self):
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='pro-app')
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_protected_app_denies_unauthorized_user(self):
+        self.client.force_login(self.user)
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='pro-app')
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_protected_app_allows_listed_user(self):
+        self.app_protected.users.add(self.user)
+        self.client.force_login(self.user)
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='pro-app')
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_staff_bypasses_list(self):
+        self.client.force_login(self.staff)
+        response = self.client.get('/api/auth/check/', HTTP_X_APP='pro-app')
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+
+
+class SessionAuthTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username='alice', email='alice@x.org', password='secret', is_active=True,
+        )
+
+    def test_session_login_sets_cookie_and_returns_me(self):
+        response = self.client.post('/api/auth/session/login/', {
+            'email': 'alice@x.org', 'password': 'secret',
+        })
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertIn('sessionid', response.cookies)
+        self.assertEqual(response.data['username'], 'alice')
+        self.assertIn('applications', response.data)
+
+    def test_session_login_rejects_bad_password(self):
+        response = self.client.post('/api/auth/session/login/', {
+            'email': 'alice@x.org', 'password': 'wrong',
+        })
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_denied_page_returns_403_html(self):
+        response = self.client.get('/interdit/')
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('pas autoris', response.content.decode())

@@ -7,7 +7,7 @@ présents seulement si le profil correspondant existe.
 from django.contrib.auth.models import User
 from rest_framework import serializers
 
-from .models import AccountProfile
+from .models import AccountProfile, Application
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -64,10 +64,11 @@ class MeSerializer(serializers.ModelSerializer):
     can_access_muscu = serializers.SerializerMethodField()
     avatar = serializers.SerializerMethodField()
     is_banned = serializers.SerializerMethodField()
+    applications = serializers.SerializerMethodField()
 
     class Meta:
         model = User
-        fields = ['id', 'username', 'email', 'is_staff', 'role', 'can_access_muscu', 'avatar', 'is_banned']
+        fields = ['id', 'username', 'email', 'is_staff', 'role', 'can_access_muscu', 'avatar', 'is_banned', 'applications']
         read_only_fields = ['id', 'is_staff']
 
     def validate_username(self, value):
@@ -101,6 +102,21 @@ class MeSerializer(serializers.ModelSerializer):
     def get_is_banned(self, obj) -> bool:
         profile = getattr(obj, 'muscu_profile', None)
         return profile.is_banned if profile else False
+
+    def get_applications(self, obj) -> list:
+        admin = obj.is_staff or obj.is_superuser
+        allowed_ids = set(obj.authorized_applications.values_list('id', flat=True))
+        return [
+            {
+                'slug': app.slug,
+                'name': app.name,
+                'domain': app.domain,
+                'url': app.url,
+                'description': app.description,
+                'authorized': admin or app.id in allowed_ids,
+            }
+            for app in Application.objects.filter(active=True)
+        ]
 
 
 class AccountAvatarSerializer(serializers.Serializer):

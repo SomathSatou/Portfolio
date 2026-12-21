@@ -259,6 +259,14 @@ SIMPLE_JWT = {
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / 'media'
 
+# Session cookie — en prod, domaine partagé (.automia.org) pour que les sous-domaines
+# protégés par nginx auth_request voient le sessionid (cf. SESSION_COOKIE_DOMAIN dans /etc/portfolio.env)
+SESSION_COOKIE_DOMAIN = os.getenv('SESSION_COOKIE_DOMAIN', '') or None
+SESSION_COOKIE_SECURE = os.getenv('SESSION_COOKIE_SECURE', 'false').lower() in ('1', 'true', 'yes', 'on')
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_DOMAIN = SESSION_COOKIE_DOMAIN
+CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+
 # Limite d'upload pour les fichiers partagés JDR (Sac de Lug / bibliothèque)
 JDR_SHARED_FILE_MAX_SIZE = int(os.environ.get('JDR_SHARED_FILE_MAX_SIZE', 25 * 1024 * 1024))  # 25 Mo
 

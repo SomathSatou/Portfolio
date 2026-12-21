@@ -101,6 +101,19 @@ npm start
 - `GET  /api/audit/sessions/` — Sessions SSH/su paginées (?user=&ip=&from=&to=) — is_staff
 - `GET  /api/audit/commands/` — Commandes paginées (?user=&q=&source=auditd|bash_history|sudo) — is_staff
 - `GET  /api/audit/auth-events/` — Échecs de login (?type=&user=&ip=) — is_staff
+- `POST /api/auth/session/login/` — Login session (cookie `sessionid`, gate nginx)
+- `POST /api/auth/session/logout/` — Logout session
+- `GET  /api/auth/csrf/` — Dépose le cookie `csrftoken`
+- `GET  /api/auth/check/` — Endpoint interne nginx `auth_request` (`X-App: <slug>`)
+- `GET  /interdit/` — Page « vous n'êtes pas autorisé » (error_page 403)
+- `GET  /api/auth/me/` — Inclut `applications` : toutes les apps actives + flag `authorized`
+
+### Authz inter-applications
+
+- Modèle `Application` (slug, domain, url, `protected`, `active`) + M2M `users` = table d'autorisation. Admin : `is_staff`/`is_superuser` bypass.
+- Seed idempotent : `python manage.py seed_applications` (aligné sur `services.yaml`).
+- Snippet nginx `nginx/authz.inc` : `set $authz_app "<slug>"; include .../authz.inc;` + `auth_request /_authz;` dans le `location /` du vhost.
+- En prod : `SESSION_COOKIE_DOMAIN=.automia.org` + `SESSION_COOKIE_SECURE=true` dans `/etc/portfolio.env` pour que le `sessionid` traverse les sous-domaines.
 
 Le frontend proxy `/api` vers `http://127.0.0.1:8000` via Vite (`vite.config.ts`).
 
