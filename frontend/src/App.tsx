@@ -5,6 +5,7 @@ import MuscuRouter from './components/Muscu/MuscuRouter'
 import SessionDetailPage from './components/Project/SessionDetailPage'
 import HubPerso from './components/HubPerso'
 import HubAccountPage from './components/HubAccountPage'
+import SessionLoginPage from './components/SessionLoginPage'
 import { Badge, Button, Card, Input, SectionTitle, TextArea, useReveal } from './components/ui'
 import { categories as projectCategories } from './data/projects'
 import { projectBySlug } from './data/projectIndex'
@@ -354,6 +355,10 @@ export default function App() {
   // Hub Perso — gateway to apps
   if (route === '#/perso' || route === '/perso') {
     return <HubPerso />
+  }
+  // Login hub - session cookie pour les solutions protegees (gate nginx)
+  if (route.startsWith('#/login') || route.startsWith('/login')) {
+    return <SessionLoginPage />
   }
   if (route === '#/perso/account' || route === '/perso/account') {
     return <HubAccountPage />

@@ -1,3 +1,14 @@
+import React from 'react'
+
+interface VpsApplication {
+  slug: string
+  name: string
+  domain: string
+  url: string
+  description: string
+  authorized: boolean
+}
+
 const apps = [
   {
     name: 'IRL RPG',
@@ -22,6 +33,17 @@ const apps = [
 ]
 
 export default function HubPerso() {
+  const [vpsApps, setVpsApps] = React.useState<VpsApplication[] | null>(null)
+  const [sessionChecked, setSessionChecked] = React.useState(false)
+
+  React.useEffect(() => {
+    fetch('/api/auth/me/', { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => setVpsApps(data?.applications ?? null))
+      .catch(() => setVpsApps(null))
+      .finally(() => setSessionChecked(true))
+  }, [])
+
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950 flex flex-col">
       {/* Header */}
@@ -72,6 +94,45 @@ export default function HubPerso() {
               </div>
             </a>
           ))}
+        </div>
+
+        {/* Solutions VPS — visibles selon les autorisations du compte */}
+        <div className="mt-12">
+          <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100 mb-4">Solutions</h2>
+          {vpsApps === null ? (
+            <div className="card text-center">
+              {sessionChecked ? (
+                <>
+                  <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+                    Connectez-vous pour voir les solutions auxquelles vous avez accès.
+                  </p>
+                  <a href="#/login" className="btn btn-primary no-underline">Se connecter</a>
+                </>
+              ) : (
+                <p className="text-sm text-gray-400">Chargement…</p>
+              )}
+            </div>
+          ) : (
+            <ul className="space-y-2">
+              {vpsApps.map((app) => (
+                <li key={app.slug} className="card !p-4 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="font-medium text-gray-800 dark:text-gray-100 truncate">{app.name}</div>
+                    <div className="text-xs text-gray-500 dark:text-gray-400 truncate">{app.description}</div>
+                  </div>
+                  {app.authorized ? (
+                    <a href={app.url} className="shrink-0 text-sm font-medium text-accent1 no-underline hover:underline">
+                      {app.domain} →
+                    </a>
+                  ) : (
+                    <span className="shrink-0 text-xs text-gray-400 dark:text-gray-500">
+                      🔒 non autorisé
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </main>
     </div>
