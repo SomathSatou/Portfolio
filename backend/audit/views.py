@@ -1,4 +1,5 @@
 import ipaddress
+import re
 
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
@@ -293,19 +294,34 @@ class WhitelistListView(AuditUnavailableMixin, generics.ListAPIView):
 
 
 class WhitelistAddView(APIView):
-    """Ajoute une IP/CIDR à la whitelist SSH."""
+    """Ajoute une IP/CIDR à la whitelist SSH, ou crée un lien knock."""
 
     permission_classes = [IsAdminOnly]
 
     def post(self, request):
-        cidr = str(request.data.get('cidr', '')).strip()
         note = str(request.data.get('note', '')).strip()[:200]
+        kind = request.data.get('kind', 'static')
+        from django.db import connections
+        if kind == 'knock':
+            import secrets
+            token = secrets.token_urlsafe(24)
+            with connections['audit'].cursor() as cur:
+                cur.execute(
+                    "INSERT INTO whitelist (cidr, note, added_by, created_at, "
+                    "kind, token) VALUES ('0.0.0.0/32', ?,?,?, 'knock', ?)",
+                    (note, request.user.email, timezone.now().isoformat(),
+                     token))
+            return Response({
+                'detail': f'Lien knock créé pour {note or "sans nom"}.',
+                'token': token,
+                'knock_url': f'https://audit.automia.org/api/audit/knock/{token}/',
+            }, status=status.HTTP_201_CREATED)
+        cidr = str(request.data.get('cidr', '')).strip()
         try:
             net = ipaddress.ip_network(cidr, strict=False)
         except ValueError:
             return Response({'detail': 'IP ou CIDR invalide.'},
                             status=status.HTTP_400_BAD_REQUEST)
-        from django.db import connections
         with connections['audit'].cursor() as cur:
             cur.execute(
                 'INSERT INTO whitelist (cidr, note, added_by, created_at) '
@@ -314,6 +330,57 @@ class WhitelistAddView(APIView):
                  timezone.now().isoformat()))
         return Response({'detail': f'{net} ajouté à la whitelist.'},
                         status=status.HTTP_201_CREATED)
+
+
+def _client_ip(request):
+    """IP réelle du visiteur (derrière le reverse-proxy nginx)."""
+    xff = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    ip = xff.split(',')[0].strip() if xff else request.META.get('REMOTE_ADDR', '')
+    try:
+        return str(ipaddress.ip_address(ip))
+    except ValueError:
+        return None
+
+
+class KnockView(APIView):
+    """Knock self-whitelist : visite de l'URL → l'IP du visiteur suit l'entrée.
+
+    Endpoint PUBLIC (pas de JWT) : le token dans l'URL fait office de secret.
+    Permet à quelqu'un dont l'IP a changé de se re-whitelister lui-même
+    depuis n'importe quel appareil — même sans accès SSH.
+    """
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def get(self, request, token):
+        if not re.fullmatch(r'[A-Za-z0-9_\-]{20,64}', token or ''):
+            return Response({'detail': 'knock invalide.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        ip = _client_ip(request)
+        if not ip:
+            return Response({'detail': 'IP du visiteur indéterminée.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            updated = cur.execute(
+                "UPDATE whitelist SET cidr=?, last_knock_at=? "
+                "WHERE token=? AND active=1 AND kind='knock'",
+                (f'{ip}/32' if '.' in ip else f'{ip}/128',
+                 timezone.now().isoformat(), token)).rowcount
+        if not updated:
+            return Response({'detail': 'knock inconnu ou désactivé.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        if ':' in ip:
+            return Response({
+                'detail': f'{ip} enregistrée. NB : le filtre SSH ne couvre que '
+                          'IPv4 — en IPv6 le port 22 reste déjà accessible.',
+                'ip': ip,
+            })
+        return Response({
+            'detail': f'{ip} autorisée — SSH débloqué sous ~1 min.',
+            'ip': ip,
+        })
 
 
 class WhitelistRemoveView(APIView):

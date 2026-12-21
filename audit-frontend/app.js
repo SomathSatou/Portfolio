@@ -294,13 +294,25 @@ async function loadWhitelist() {
     ? '> <span class="t-green">MODE WHITELIST ACTIF</span> — port 22 filtré (whitelist + GitHub Actions + IPs légitimes)'
     : '> mode whitelist inactif — SSH ouvert à toutes les IPs (bans actifs uniquement)';
   table($('wl-table'),
-    ['IP/CIDR', 'NOTE', 'AJOUTÉ PAR', 'LE', 'ACTION'],
-    wl.results.map((w) => `<tr>
-      <td class="t-green">${esc(w.cidr)}</td>
+    ['IP/CIDR', 'TYPE', 'NOTE', 'AJOUTÉ PAR', 'LE', 'ACTION'],
+    wl.results.map((w) => {
+      const knock = w.kind === 'knock';
+      const url = knock ? `${API}/audit/knock/${w.token}/` : '';
+      const cidrCell = knock && w.cidr === '0.0.0.0/32'
+        ? '<span class="t-dim">(en attente du 1er knock)</span>'
+        : `<span class="t-green">${esc(w.cidr)}</span>`;
+      const lastKnock = knock && w.last_knock_at
+        ? `<br><span class="t-dim">dernier knock ${fmtTs(w.last_knock_at)}</span>` : '';
+      return `<tr>
+      <td>${cidrCell}${lastKnock}</td>
+      <td>${knock
+        ? `<button class="wl-copy" data-url="${esc(url)}" title="${esc(url)}">⧉ KNOCK</button>`
+        : '<span class="t-dim">static</span>'}</td>
       <td>${esc(w.note || '—')}</td>
       <td class="t-dim">${esc(w.added_by || '—')}</td>
       <td class="t-dim">${fmtTs(w.created_at)}</td>
-      <td><button class="unban-btn wl-del" data-id="${w.id}">RETIRER</button></td></tr>`));
+      <td><button class="unban-btn wl-del" data-id="${w.id}">RETIRER</button></td></tr>`;
+    }));
 }
 
 $('wl-mode').addEventListener('click', async () => {
@@ -333,7 +345,28 @@ $('wl-add').addEventListener('click', async () => {
   loadWhitelist();
 });
 
+$('wl-knock').addEventListener('click', async () => {
+  const note = $('f-wl-note').value.trim() || prompt('Nom du détenteur (ex: toi, akoia…) :', '');
+  if (note === null) return;
+  const r = await fetch(API + '/audit/whitelist/add/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ kind: 'knock', note }),
+  });
+  const d = await r.json();
+  if (!r.ok) return alert(d.detail || 'erreur');
+  prompt('Lien knock à transmettre (le visiter whitelist son IP actuelle) :', d.knock_url);
+  $('f-wl-note').value = '';
+  loadWhitelist();
+});
+
 document.addEventListener('click', async (e) => {
+  if (e.target.classList.contains('wl-copy')) {
+    try { await navigator.clipboard.writeText(e.target.dataset.url); }
+    catch { prompt('Copie ce lien :', e.target.dataset.url); }
+    return;
+  }
   if (!e.target.classList.contains('wl-del')) return;
   if (!confirm('Retirer cette entrée de la whitelist ?')) return;
   const r = await fetch(API + '/audit/whitelist/remove/', {

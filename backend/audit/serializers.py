@@ -51,4 +51,5 @@ class AuditBanSerializer(serializers.ModelSerializer):
 class WhitelistSerializer(serializers.ModelSerializer):
     class Meta:
         model = WhitelistEntry
-        fields = ['id', 'cidr', 'note', 'added_by', 'active', 'created_at']
+        fields = ['id', 'cidr', 'note', 'added_by', 'active', 'created_at',
+                  'kind', 'token', 'last_knock_at']

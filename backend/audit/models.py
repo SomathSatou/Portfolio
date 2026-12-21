@@ -88,6 +88,9 @@ class WhitelistEntry(models.Model):
     added_by = models.CharField(max_length=128, null=True, blank=True)
     active = models.BooleanField(default=True)
     created_at = models.DateTimeField()
+    kind = models.CharField(max_length=16, default='static')
+    token = models.CharField(max_length=64, null=True, blank=True)
+    last_knock_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False

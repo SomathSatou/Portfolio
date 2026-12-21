@@ -262,6 +262,12 @@ tr:hover td { background: rgba(0, 255, 65, 0.07); }
   box-shadow: 0 0 10px rgba(255, 64, 80, 0.6); }
 .unban-btn { border: 1px solid var(--green-dim); color: var(--green-dim); }
 .unban-btn:hover { border-color: var(--green); color: var(--green); }
+.wl-copy {
+  background: transparent; border: 1px dashed var(--green-dim);
+  color: var(--green); font-family: var(--mono); font-size: 11px;
+  letter-spacing: 1px; padding: 3px 10px; cursor: pointer;
+}
+.wl-copy:hover { border-style: solid; box-shadow: 0 0 8px rgba(0, 255, 65, .4); }
 
 .pager {
   display: flex;

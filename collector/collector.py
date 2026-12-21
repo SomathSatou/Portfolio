@@ -151,8 +151,13 @@ CREATE TABLE IF NOT EXISTS whitelist (
   note TEXT,
   added_by TEXT,
   active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'static',
+  token TEXT,
+  last_knock_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_whitelist_token
+  ON whitelist(token) WHERE token IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -308,12 +313,20 @@ class Collector:
         self.conn.execute('PRAGMA journal_mode=WAL')
         self.conn.execute('PRAGMA busy_timeout=30000')
         self.conn.executescript(SCHEMA)
-        # Migration douce : colonne label ajoutée après coup
+        # Migration douce : colonnes ajoutées après coup
         for table in ('sessions', 'auth_events'):
             cols = [r[1] for r in self.conn.execute(
                 f'PRAGMA table_info({table})')]
             if 'label' not in cols:
                 self.conn.execute(f'ALTER TABLE {table} ADD COLUMN label TEXT')
+        wl_cols = [r[1] for r in self.conn.execute(
+            'PRAGMA table_info(whitelist)')]
+        for col, ddl in (
+                ('kind', "ALTER TABLE whitelist ADD COLUMN kind TEXT NOT NULL DEFAULT 'static'"),
+                ('token', 'ALTER TABLE whitelist ADD COLUMN token TEXT'),
+                ('last_knock_at', 'ALTER TABLE whitelist ADD COLUMN last_knock_at TEXT')):
+            if col not in wl_cols:
+                self.conn.execute(ddl)
         self.state = StateDB(self.conn)
         self.tracker = FileTracker(self.state)
         self.passwd = load_passwd()
@@ -973,7 +986,8 @@ class Collector:
                 'SELECT cidr FROM whitelist WHERE active=1'):
             try:
                 net = ipaddress.ip_network(cidr, strict=False)
-                if net.version == 4:
+                if net.version == 4 \
+                        and not net.network_address.is_unspecified:
                     entries.add(str(net))
             except ValueError:
                 pass

@@ -9,6 +9,7 @@ from .views import (
     BanListView,
     BanRemoveView,
     CommandListView,
+    KnockView,
     SessionListView,
     WhitelistAddView,
     WhitelistListView,
@@ -18,6 +19,7 @@ from .views import (
 
 urlpatterns = [
     path('login/', AuditLoginView.as_view(), name='audit-login'),
+    path('knock/<str:token>/', KnockView.as_view(), name='audit-knock'),
     path('bans/', BanListView.as_view(), name='audit-bans'),
     path('bans/ban/', BanCreateView.as_view(), name='audit-ban'),
     path('bans/unban/', BanRemoveView.as_view(), name='audit-unban'),
