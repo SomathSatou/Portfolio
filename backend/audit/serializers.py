@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import AuditCommand, AuditSession, AuthEvent
+from .models import AuditBan, AuditCommand, AuditSession, AuthEvent
 
 
 class AuditSessionSerializer(serializers.ModelSerializer):
@@ -36,4 +36,13 @@ class AuthEventSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'event_type', 'username', 'ip', 'occurred_at',
             'detail', 'geo_country', 'geo_city', 'label',
+        ]
+
+
+class AuditBanSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditBan
+        fields = [
+            'id', 'ip', 'active', 'source', 'reason',
+            'requested_by', 'created_at', 'removed_at',
         ]

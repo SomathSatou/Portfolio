@@ -138,7 +138,7 @@ document.querySelectorAll('.tab[data-tab]').forEach((b) =>
   }));
 
 /* ─── state & loaders ─── */
-const pager = { sessions: 1, commands: 1, events: 1 };
+const pager = { sessions: 1, commands: 1, events: 1, bans: 1 };
 let users = [];
 
 function table(el, head, rows) {
@@ -216,19 +216,68 @@ async function loadEvents() {
   if ($('f-ev-ip').value) p.set('ip', $('f-ev-ip').value);
   const d = await api('/audit/auth-events/?' + p);
   table($('events-table'),
-    ['HORODATAGE', 'TYPE', 'USER', 'IP', 'POSITION'],
+    ['HORODATAGE', 'TYPE', 'USER', 'IP', 'POSITION', 'ACTION'],
     d.results.map((e) => `<tr>
       <td>${fmtTs(e.occurred_at)}</td>
       <td class="${e.event_type === 'failed_login' ? 't-red' : 't-dim'}">${esc(e.event_type)}</td>
       <td>${esc(e.username || '—')}</td>
       <td class="t-green">${esc(e.ip || '—')}</td>
-      <td>${fmtGeo(e)}</td></tr>`));
+      <td>${fmtGeo(e)}</td>
+      <td>${e.ip ? `<button class="ban-btn" data-ip="${esc(e.ip)}">BAN</button>` : ''}</td></tr>`));
   setPager('ev', d);
 }
 
+async function loadBans() {
+  const p = new URLSearchParams({ page: pager.bans, page_size: 50 });
+  if ($('f-ban-ip').value) p.set('ip', $('f-ban-ip').value);
+  const d = await api('/audit/bans/?' + p);
+  table($('bans-table'),
+    ['IP', 'SOURCE', 'RAISON', 'BANNI LE', 'PAR', 'ACTION'],
+    d.results.map((b) => `<tr>
+      <td class="${b.source.startsWith('blocklist') ? 't-dim' : 't-red'}">${esc(b.ip)}</td>
+      <td class="t-dim">${esc(b.source)}</td>
+      <td class="t-dim">${esc(b.reason || '—')}</td>
+      <td>${fmtTs(b.created_at)}</td>
+      <td class="t-dim">${esc(b.requested_by || 'auto')}</td>
+      <td><button class="unban-btn" data-ip="${esc(b.ip)}">DÉBLOQUER</button></td></tr>`));
+  setPager('ban', d);
+}
+
+async function banIp(ip) {
+  if (!confirm(`Bannir ${ip} ?\n(tout le trafic entrant sera DROP)`)) return;
+  const r = await fetch(API + '/audit/bans/ban/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ ip, reason: 'ban manuel' }),
+  });
+  const d = await r.json();
+  alert(d.detail || 'demande envoyée');
+  loadBans();
+}
+
+async function unbanIp(ip) {
+  if (!confirm(`Débloquer ${ip} ?`)) return;
+  const r = await fetch(API + '/audit/bans/unban/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ ip }),
+  });
+  const d = await r.json();
+  alert(d.detail || 'demande envoyée');
+  loadBans();
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.classList.contains('ban-btn')) banIp(e.target.dataset.ip);
+  if (e.target.classList.contains('unban-btn')) unbanIp(e.target.dataset.ip);
+});
+$('f-ban-reload').addEventListener('click', loadBans);
+
 function setPager(prefix, d) {
-  $(prefix + '-page').textContent =
-    `page ${pager[prefix === 'sess' ? 'sessions' : prefix === 'cmd' ? 'commands' : 'events']} — ${d.count} entrées`;
+  const key = { sess: 'sessions', cmd: 'commands', ev: 'events', ban: 'bans' }[prefix];
+  $(prefix + '-page').textContent = `page ${pager[key]} — ${d.count} entrées`;
   $(prefix + '-prev').disabled = !d.previous;
   $(prefix + '-next').disabled = !d.next;
 }
@@ -239,6 +288,7 @@ function bindPager(prefix, key, fn) {
 bindPager('sess', 'sessions', loadSessions);
 bindPager('cmd', 'commands', loadCommands);
 bindPager('ev', 'events', loadEvents);
+bindPager('ban', 'bans', loadBans);
 
 async function loadUsers() {
   const d = await api('/audit/users/');
@@ -259,6 +309,7 @@ for (const [id, fn, key] of [
   ['f-cmd-q', loadCommands, 'commands'],
   ['f-ev-type', loadEvents, 'events'],
   ['f-ev-ip', loadEvents, 'events'],
+  ['f-ban-ip', loadBans, 'bans'],
 ]) {
   $(id).addEventListener(id.startsWith('f-') && $(id).tagName === 'INPUT' ? 'input' : 'change',
     () => { pager[key] = 1; fn(); });
@@ -267,7 +318,7 @@ for (const [id, fn, key] of [
 async function loadAll() {
   $('status').textContent = '● SYNC…';
   try {
-    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadUsers()]);
+    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadBans(), loadUsers()]);
     $('status').textContent = '● LINKED';
   } catch (e) {
     $('status').textContent = '● ERREUR';

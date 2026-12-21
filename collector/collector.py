@@ -16,6 +16,7 @@ import os
 import re
 import sqlite3
 import struct
+import subprocess
 import sys
 import time
 import urllib.request
@@ -28,6 +29,17 @@ GEOIP_ENABLED = os.environ.get('GEOIP_ENABLED', '1') == '1'
 GEOIP_URL = os.environ.get('GEOIP_URL', 'http://ip-api.com/batch')
 DB_UID = int(os.environ.get('DB_UID', '0'))
 DB_GID = int(os.environ.get('DB_GID', '33'))  # www-data : lecture depuis Gunicorn
+
+# Firewall : ipset appliqué via iptables en tête de la chaîne INPUT de l'hôte
+IPSET = os.environ.get('BAN_IPSET', 'vps_audit_block')
+BANS_ENABLED = os.environ.get('BANS_ENABLED', '1') == '1'
+BLOCKLIST_INTERVAL = int(os.environ.get('BLOCKLIST_INTERVAL', str(6 * 3600)))
+BLOCKLISTS = {
+    'blocklist.de-ssh': 'https://lists.blocklist.de/lists/ssh.txt',
+    'cins-army': 'http://cinsscore.com/list/ci-badguys.txt',
+    'spamhaus-drop': 'https://www.spamhaus.org/drop/drop.txt',
+    'spamhaus-edrop': 'https://www.spamhaus.org/drop/edrop.txt',
+}
 
 try:
     from zoneinfo import ZoneInfo
@@ -98,6 +110,35 @@ CREATE TABLE IF NOT EXISTS geo_cache (
 CREATE TABLE IF NOT EXISTS collector_state (
   key TEXT PRIMARY KEY,
   value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS bans (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  source TEXT NOT NULL DEFAULT 'manual',
+  reason TEXT,
+  requested_by TEXT,
+  created_at TEXT NOT NULL,
+  removed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_bans_active ON bans(active);
+CREATE INDEX IF NOT EXISTS idx_bans_ip ON bans(ip, active);
+
+CREATE TABLE IF NOT EXISTS ban_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_by TEXT,
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  done_at TEXT,
+  error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS blocklist_exceptions (
+  ip TEXT PRIMARY KEY
 );
 """
 
@@ -732,8 +773,171 @@ class Collector:
                 (country, city, ip))
         self.conn.commit()
 
+    # ---------- Bans (ipset + iptables sur l'hôte) ----------
+
+    def run_host(self, args, input_data=None):
+        """Exécute une commande dans les namespaces de l'init hôte (root)."""
+        return subprocess.run(
+            ['nsenter', '-t', '1', '-m', '-u', '-i', '-n', '-p'] + args,
+            input=input_data, capture_output=True, text=True, timeout=120)
+
+    def ensure_firewall(self):
+        """Garantit l'ipset et la règle iptables (vérifié à chaque cycle)."""
+        r = self.run_host(
+            ['ipset', 'create', IPSET, 'hash:net', '-exist'])
+        if r.returncode != 0:
+            log(f'ipset create KO: {r.stderr.strip()}')
+            return False
+        r = self.run_host(
+            ['iptables', '-C', 'INPUT', '-m', 'set',
+             '--match-set', IPSET, 'src', '-j', 'DROP'])
+        if r.returncode != 0:
+            r = self.run_host(
+                ['iptables', '-I', 'INPUT', '1', '-m', 'set',
+                 '--match-set', IPSET, 'src', '-j', 'DROP'])
+            if r.returncode != 0:
+                log(f'iptables insert KO: {r.stderr.strip()}')
+                return False
+            log(f'règle iptables DROP -> {IPSET} ajoutée')
+        return True
+
+    def _is_bannable(self, ip):
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return addr.is_global
+
+    def process_ban_requests(self):
+        rows = self.conn.execute(
+            "SELECT id, ip, action, requested_by, reason FROM ban_requests "
+            "WHERE status='pending' ORDER BY id").fetchall()
+        for rid, ip, action, by, reason in rows:
+            now = datetime.now(tz=timezone.utc).isoformat()
+            if not self._is_bannable(ip):
+                self.conn.execute(
+                    "UPDATE ban_requests SET status='error', done_at=?, "
+                    "error=? WHERE id=?",
+                    (now, 'IP invalide ou non routable', rid))
+                continue
+            # garde-fou : ne jamais bannir une IP avec une session ouverte
+            open_sess = self.conn.execute(
+                'SELECT count(*) FROM sessions WHERE ip=? AND logout_at IS NULL',
+                (ip,)).fetchone()[0]
+            if action == 'ban' and open_sess:
+                self.conn.execute(
+                    "UPDATE ban_requests SET status='error', done_at=?, "
+                    "error=? WHERE id=?",
+                    (now, 'session active depuis cette IP — refusé', rid))
+                continue
+            if action == 'ban':
+                r = self.run_host(['ipset', 'add', IPSET, ip, '-exist'])
+                if r.returncode == 0:
+                    self.conn.execute(
+                        'INSERT INTO bans (ip, active, source, reason, '
+                        'requested_by, created_at) VALUES (?,1,?,?,?,?)',
+                        (ip, 'manual', reason, by, now))
+            else:  # unban
+                r = self.run_host(['ipset', 'del', IPSET, ip, '-exist'])
+                if r.returncode == 0:
+                    self.conn.execute(
+                        "UPDATE bans SET active=0, removed_at=? "
+                        "WHERE ip=? AND active=1", (now, ip))
+                    self.conn.execute(
+                        'INSERT OR IGNORE INTO blocklist_exceptions (ip) '
+                        'VALUES (?)', (ip,))
+            self.conn.execute(
+                "UPDATE ban_requests SET status=?, done_at=?, error=? "
+                "WHERE id=?",
+                ('done' if r.returncode == 0 else 'error', now,
+                 None if r.returncode == 0 else r.stderr.strip()[:500], rid))
+        self.conn.commit()
+
+    def _fetch_blocklist(self, url):
+        try:
+            req = urllib.request.Request(
+                url, headers={'User-Agent': 'vps-audit-collector'})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw = resp.read().decode('utf-8', 'replace')
+        except Exception as exc:
+            log(f'blocklist fetch KO {url}: {exc}')
+            return None
+        entries = set()
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line or line.startswith(('#', ';', '//')):
+                continue
+            token = line.split()[0].split(';')[0]
+            if ':' in token:  # l'ipset est family inet (IPv4 uniquement)
+                continue
+            try:
+                entries.add(str(ipaddress.ip_network(token, strict=False))
+                            if '/' in token else str(ipaddress.ip_address(token)))
+            except ValueError:
+                continue
+        return entries
+
+    def sync_blocklists(self):
+        """Télécharge les listes d'IPs malveillantes et remplit l'ipset.
+
+        La reconstruction se fait via `ipset swap` : les bans manuels sont
+        conservés, les entrées de blocklist obsolètes sont retirées.
+        """
+        last = self.state.get('blocklist_ts', '0')
+        if time.time() - float(last) < BLOCKLIST_INTERVAL:
+            return
+        wanted = {}
+        for name, url in BLOCKLISTS.items():
+            entries = self._fetch_blocklist(url)
+            if entries is None:
+                continue
+            for e in entries:
+                wanted.setdefault(e, name)
+            log(f'blocklist {name}: {len(entries)} entrées')
+        if not wanted:
+            return
+        exceptions = {r[0] for r in self.conn.execute(
+            'SELECT ip FROM blocklist_exceptions')}
+        wanted = {e: s for e, s in wanted.items() if e not in exceptions}
+        manual = [r[0] for r in self.conn.execute(
+            "SELECT DISTINCT ip FROM bans WHERE active=1 AND source='manual'")]
+
+        # Recharge l'ipset en une passe : set temporaire -> swap
+        lines = [f'create {IPSET}_tmp hash:net -exist']
+        lines += [f'add {IPSET}_tmp {e} -exist' for e in wanted]
+        lines += [f'add {IPSET}_tmp {e} -exist' for e in manual]
+        lines += [f'swap {IPSET}_tmp {IPSET}', f'destroy {IPSET}_tmp']
+        r = self.run_host(['ipset', 'restore', '-exist'],
+                          input_data='\n'.join(lines) + '\n')
+        if r.returncode != 0:
+            log(f'ipset restore KO: {r.stderr.strip()[:300]}')
+            return
+
+        # Synchronise la table bans (source=blocklist:*)
+        now = datetime.now(tz=timezone.utc).isoformat()
+        current = {r[0] for r in self.conn.execute(
+            "SELECT DISTINCT ip FROM bans WHERE active=1 "
+            "AND source LIKE 'blocklist:%'")}
+        for ip in wanted.keys() - current:
+            self.conn.execute(
+                'INSERT INTO bans (ip, active, source, reason, created_at) '
+                'VALUES (?,1,?,?,?)',
+                (ip, 'blocklist:' + wanted[ip], 'liste d\'IPs malveillantes', now))
+        for ip in current - set(wanted):
+            self.conn.execute(
+                "UPDATE bans SET active=0, removed_at=? WHERE ip=? AND "
+                "active=1 AND source LIKE 'blocklist:%'", (now, ip))
+        self.state.set('blocklist_ts', str(time.time()))
+        self.conn.commit()
+        log(f'blocklist sync: {len(wanted)} entrées actives '
+            f'(+{len(manual)} bans manuels)')
+
     def run_once(self):
         self.passwd = load_passwd()
+        if BANS_ENABLED:
+            self.ensure_firewall()
+            self.process_ban_requests()
+            self.sync_blocklists()
         self.parse_auth_logs()
         self.parse_wtmp()
         self.parse_auditd()

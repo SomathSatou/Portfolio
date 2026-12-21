@@ -61,3 +61,20 @@ class AuthEvent(models.Model):
         managed = False
         db_table = 'auth_events'
         ordering = ['-occurred_at']
+
+
+class AuditBan(models.Model):
+    """IP bannie via l'ipset vps_audit_block sur l'hôte."""
+
+    ip = models.CharField(max_length=64, db_index=True)
+    active = models.BooleanField(default=True)
+    source = models.CharField(max_length=64)
+    reason = models.TextField(null=True, blank=True)
+    requested_by = models.CharField(max_length=128, null=True, blank=True)
+    created_at = models.DateTimeField()
+    removed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'bans'
+        ordering = ['-created_at']

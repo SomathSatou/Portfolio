@@ -1,7 +1,10 @@
+import ipaddress
+
 from django.contrib.auth import authenticate
 from django.contrib.auth.models import User
 from django.db.models import Count, Max
 from django.db.utils import OperationalError
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import generics, permissions, status
 from rest_framework.pagination import PageNumberPagination
@@ -9,8 +12,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import AuditCommand, AuditSession, AuthEvent
+from .models import AuditBan, AuditCommand, AuditSession, AuthEvent
 from .serializers import (
+    AuditBanSerializer,
     AuditCommandSerializer,
     AuditSessionSerializer,
     AuthEventSerializer,
@@ -194,6 +198,82 @@ class AuditSummaryView(APIView):
                 {'detail': 'Base d\'audit indisponible — le collecteur n\'a pas encore tourné.'},
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+
+
+class BanListView(AuditUnavailableMixin, generics.ListAPIView):
+    """Liste des bans (actifs par défaut, ?active=0 pour l'historique)."""
+
+    permission_classes = [IsAdminOnly]
+    serializer_class = AuditBanSerializer
+    pagination_class = AuditPagination
+
+    def get_queryset(self):
+        qs = AuditBan.objects.using('audit').all()
+        active = self.request.query_params.get('active', '1')
+        qs = qs.filter(active=(active != '0'))
+        source = self.request.query_params.get('source')
+        ip = self.request.query_params.get('ip')
+        if source:
+            qs = qs.filter(source__icontains=source)
+        if ip:
+            qs = qs.filter(ip__icontains=ip)
+        return qs.order_by('-created_at')
+
+
+class BanCreateView(APIView):
+    """Demande un ban : insère une ban_request traitée par le collecteur (~60 s)."""
+
+    permission_classes = [IsAdminOnly]
+
+    def post(self, request):
+        ip = str(request.data.get('ip', '')).strip()
+        reason = str(request.data.get('reason', '')).strip()[:300]
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return Response({'detail': 'IP invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not addr.is_global:
+            return Response({'detail': 'IP privée/non routable — refusée.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        open_sessions = AuditSession.objects.using('audit').filter(
+            ip=ip, logout_at__isnull=True).count()
+        if open_sessions:
+            return Response(
+                {'detail': 'Session active depuis cette IP — ban refusé '
+                           '(protection anti auto-blocage).'},
+                status=status.HTTP_409_CONFLICT)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            cur.execute(
+                'INSERT INTO ban_requests (ip, action, requested_by, reason, '
+                "created_at) VALUES (?,?,?,?,?)",
+                (ip, 'ban', request.user.email, reason,
+                 timezone.now().isoformat()))
+        return Response({'detail': f'Ban de {ip} demandé — appliqué sous ~1 min.'},
+                        status=status.HTTP_202_ACCEPTED)
+
+
+class BanRemoveView(APIView):
+    """Demande un déblocage d'IP."""
+
+    permission_classes = [IsAdminOnly]
+
+    def post(self, request):
+        ip = str(request.data.get('ip', '')).strip()
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            return Response({'detail': 'IP invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            cur.execute(
+                'INSERT INTO ban_requests (ip, action, requested_by, created_at) '
+                "VALUES (?,?,?,?)",
+                (ip, 'unban', request.user.email, timezone.now().isoformat()))
+        return Response({'detail': f'Déblocage de {ip} demandé — appliqué sous ~1 min.'},
+                        status=status.HTTP_202_ACCEPTED)
 
 
 class AuditUsersView(APIView):

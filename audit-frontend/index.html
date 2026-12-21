@@ -50,6 +50,7 @@
       <button class="tab" data-tab="sessions">SESSIONS</button>
       <button class="tab" data-tab="commands">COMMANDES</button>
       <button class="tab" data-tab="events">ÉCHECS</button>
+      <button class="tab" data-tab="bans">BANNIES</button>
       <span class="spacer"></span>
       <button id="autorefresh" class="tab toggle" title="rafraîchissement auto">⟳ AUTO</button>
       <button id="logout" class="tab">LOGOUT</button>
@@ -119,6 +120,20 @@
         <div class="term-body scroll"><table id="events-table"></table></div>
       </div>
       <div class="pager"><button id="ev-prev">◀</button><span id="ev-page"></span><button id="ev-next">▶</button></div>
+    </section>
+
+    <!-- bans -->
+    <section id="tab-bans" class="panel hidden">
+      <div class="filters">
+        <input id="f-ban-ip" placeholder="filtrer IP…">
+        <button id="f-ban-reload" class="tab">⟳ RAFRAÎCHIR</button>
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">ips bannies — ipset vps_audit_block</span></div>
+        <div class="term-body scroll"><table id="bans-table"></table></div>
+      </div>
+      <div class="pager"><button id="ban-prev">◀</button><span id="ban-page"></span><button id="ban-next">▶</button></div>
+      <p class="hint" style="margin-top:10px">> les bans sont appliqués par le collecteur sous ~1 min — « blocklist:* » = listes publiques d'IPs malveillantes</p>
     </section>
   </main>
   <footer class="hud-foot"><span id="clock"></span><span id="status">● LINKED</span></footer>
