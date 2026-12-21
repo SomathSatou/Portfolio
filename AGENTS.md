@@ -189,6 +189,23 @@ Les descriptions riches sont des composants React dans `components/Project/Desc*
 - Frontend servi comme fichiers statiques depuis `frontend/dist/`
 - Backend servi via Gunicorn derrière Nginx
 
+### Audit VPS (audit.automia.org)
+
+- SPA statique `audit-frontend/` servie par le vhost `nginx/audit.conf` (géré certbot) → `/var/www/Portfolio/audit-frontend`
+- API `api/audit/*` via le même Gunicorn — réservée `is_staff` (login : `POST /api/audit/login/`)
+- Base `backend/audit_data/audit.db` (sqlite, dir `root:www-data` 2775) alimentée par le conteneur `audit-collector` :
+  ```bash
+  docker run -d --name audit-collector --restart unless-stopped \
+    -v /:/host:ro \
+    -v /var/www/Portfolio/backend/audit_data:/data \
+    -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
+    -e HOST_ROOT=/host -e HOST_TZ=Europe/Paris \
+    -e DB_PATH=/data/audit.db -e DB_UID=0 -e DB_GID=33 -e COLLECT_INTERVAL=60 \
+    python:3.12-alpine python /host/var/www/Portfolio/collector/collector.py
+  ```
+- `auditd` installé sur l'hôte via `collector/install_auditd.sh` (nsenter, règles execve `auid>=1000` clé `user_cmds`)
+- Le collecteur lit `/host/var/log/auth.log*`, `wtmp`, `audit.log*`, `home/*/.bash_history`, `root/.bash_history` → enrichit GeoIP via ip-api.com (batch)
+
 ## Conventions pour les agents
 
 - **Activation du venv backend** : Le `.venv` est dans le `.gitignore` et n'est pas visible via les outils de recherche de fichiers. Pour exécuter des commandes Django (migrations, runserver, etc.), activer d'abord le venv depuis la **racine du projet** :
