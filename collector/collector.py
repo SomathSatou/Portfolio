@@ -99,26 +99,32 @@ CREATE TABLE IF NOT EXISTS collector_state (
 );
 """
 
-LOG_TS = re.compile(r'^(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\S+)\s+(.*)$')
+# Timestamps : ISO 8601 (Ubuntu 24.x) ou syslog legacy (Mon DD hh:mm:ss)
+ISO_TS = re.compile(
+    r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?([+-]\d{2}:?\d{2}|Z)\s+\S+\s+(.*)$')
+SYSLOG_TS = re.compile(r'^(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\S+)\s+(.*)$')
 MONTHS = {m: i + 1 for i, m in enumerate(
     ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])}
 
+SSHD = r'sshd(?:-session|-pam)?'
 RE_ACCEPTED = re.compile(
-    r'^sshd\[(\d+)\]: Accepted \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
+    r'^' + SSHD + r'\[(\d+)\]: Accepted \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
 RE_SSH_SESSION = re.compile(
-    r'^sshd\[(\d+)\]: pam_unix\(sshd:session\): session (opened|closed) for user (\S+)')
+    r'^' + SSHD + r'\[(\d+)\]: pam_unix\(sshd:session\): session (opened|closed) for user (\S+)')
 RE_DISCONNECT = re.compile(
-    r'^sshd\[(\d+)\]: (?:Disconnected from user|Received disconnect|Connection closed)')
+    r'^' + SSHD + r'\[(\d+)\]: (?:Disconnected from user|Received disconnect|Connection closed)')
 RE_FAILED = re.compile(
-    r'^sshd\[(\d+)\]: Failed \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
-RE_INVALID = re.compile(r'^sshd\[(\d+)\]: Invalid user (\S+) from (\S+)')
+    r'^' + SSHD + r'\[(\d+)\]: Failed \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
+RE_INVALID = re.compile(r'^' + SSHD + r'\[(\d+)\]: Invalid user (\S+) from (\S+)')
 RE_SUDO_CMD = re.compile(
     r'^sudo:\s+(\S+)\s+:\s+TTY=(\S+)\s+;\s+PWD=(\S+)\s+;\s+USER=(\S+)\s+;\s+COMMAND=(.*)$')
+RE_SUDO_FAIL = re.compile(
+    r'^sudo:\s+pam_unix\(sudo:auth\): authentication failure.*user=(\S+)')
 RE_SU_OPEN = re.compile(
-    r'^su\[\d+\]: pam_unix\(su(?:-l)?:session\): session opened for user (\S+)(?:\(uid=\d+\))? by (\S+)')
+    r'^(?:su|su-l)\[\d+\]: pam_unix\(su(?:-l)?:session\): session opened for user (\S+)(?:\(uid=\d+\))? by (\S+)')
 RE_SU_CLOSE = re.compile(
-    r'^su\[\d+\]: pam_unix\(su(?:-l)?:session\): session closed for user (\S+)')
+    r'^(?:su|su-l)\[\d+\]: pam_unix\(su(?:-l)?:session\): session closed for user (\S+)')
 
 
 def log(msg):
@@ -261,13 +267,21 @@ class Collector:
         self.conn.commit()
 
     def _parse_auth_line(self, line):
-        m = LOG_TS.match(line)
-        if not m:
-            return
-        mon, day, hh, mm, ss, _host, rest = m.groups()
-        ts = local_ts_to_iso(mon, day, hh, mm, ss)
-        if not ts:
-            return
+        m = ISO_TS.match(line)
+        if m:
+            raw, offset, rest = m.groups()
+            ts = datetime.fromisoformat(
+                raw + (offset.replace('Z', '+00:00')
+                       if len(offset) == 1 else offset)).astimezone(
+                timezone.utc).isoformat()
+        else:
+            m = SYSLOG_TS.match(line)
+            if not m:
+                return
+            mon, day, hh, mm, ss, _host, rest = m.groups()
+            ts = local_ts_to_iso(mon, day, hh, mm, ss)
+            if not ts:
+                return
 
         m = RE_ACCEPTED.match(rest)
         if m:
@@ -294,6 +308,7 @@ class Collector:
         if m:
             pid, action, user = m.groups()
             pid = int(pid)
+            user = user.split('(')[0]
             if action == 'closed':
                 sid = self.open_sessions.get(pid)
                 if sid is None:
@@ -343,6 +358,11 @@ class Collector:
             key = 'sudo:' + hashlib.sha1(
                 f'{user}|{tty}|{pwd}|{run_as}|{cmd}|{ts}'.encode()).hexdigest()
             self._command(user, run_as, ts, cmd.strip(), pwd, tty, 'sudo', key)
+            return
+
+        m = RE_SUDO_FAIL.match(rest)
+        if m:
+            self._auth_event('sudo_auth_failure', m.group(1), None, ts, None)
             return
 
         m = RE_SU_OPEN.match(rest)
@@ -589,13 +609,14 @@ class Collector:
     def enrich_geo(self):
         if not GEOIP_ENABLED:
             return
-        rows = self.conn.execute(
+        # Les IPs des sessions sont prioritaires (peu nombreuses et utiles)
+        session_ips = [r[0] for r in self.conn.execute(
             '''SELECT DISTINCT ip FROM sessions
-               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()
-        rows += self.conn.execute(
+               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()]
+        event_ips = [r[0] for r in self.conn.execute(
             '''SELECT DISTINCT ip FROM auth_events
-               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()
-        ips = {r[0] for r in rows}
+               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()]
+        ips = session_ips + [ip for ip in event_ips if ip not in set(session_ips)]
         results = {}
         for row in self.conn.execute(
                 'SELECT ip, country, region, city, lat, lon, isp FROM geo_cache'):
@@ -609,7 +630,7 @@ class Collector:
             except ValueError:
                 continue
         batch = [ip for ip in todo if ip not in results]
-        for i in range(0, min(len(batch), 200), 100):
+        for i in range(0, min(len(batch), 1500), 100):
             chunk = batch[i:i + 100]
             try:
                 req = urllib.request.Request(
