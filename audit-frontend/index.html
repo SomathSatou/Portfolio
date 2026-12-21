@@ -51,6 +51,7 @@
       <button class="tab" data-tab="commands">COMMANDES</button>
       <button class="tab" data-tab="events">ÉCHECS</button>
       <button class="tab" data-tab="bans">BANNIES</button>
+      <button class="tab" data-tab="whitelist">WHITELIST</button>
       <span class="spacer"></span>
       <button id="autorefresh" class="tab toggle" title="rafraîchissement auto">⟳ AUTO</button>
       <button id="logout" class="tab">LOGOUT</button>
@@ -134,7 +135,28 @@
         <div class="term-body scroll"><table id="bans-table"></table></div>
       </div>
       <div class="pager"><button id="ban-prev">◀</button><span id="ban-page"></span><button id="ban-next">▶</button></div>
-      <p class="hint" style="margin-top:10px">> les bans sont appliqués par le collecteur sous ~1 min — « blocklist:* » = listes publiques d'IPs malveillantes</p>
+      <p class="hint" style="margin-top:10px">> les bans sont appliqués par le collecteur sous ~1 min — « blocklist:* » = listes publiques d'IPs malveillantes, « autoban » = ban auto (≥5 échecs/10min)</p>
+    </section>
+
+    <!-- whitelist -->
+    <section id="tab-whitelist" class="panel hidden">
+      <div class="terminal" style="margin-bottom:16px">
+        <div class="term-bar"><span class="term-title">mode whitelist ssh — port 22</span></div>
+        <div class="term-body">
+          <p id="wl-status" class="hint">> chargement…</p>
+          <button id="wl-mode" class="btn" style="width:auto;padding:10px 24px">CHARGEMENT…</button>
+          <p class="hint" style="margin-top:12px">> quand actif : seules les IPs whitelistées + les ranges GitHub Actions + les IPs ayant déjà eu une session réussie (90j) peuvent ouvrir une connexion SSH. Tout le reste est DROP.</p>
+        </div>
+      </div>
+      <div class="filters">
+        <input id="f-wl-cidr" placeholder="IP ou CIDR (ex: 90.49.0.0/16)">
+        <input id="f-wl-note" placeholder="note (ex: maison, bureau…)" style="flex:1">
+        <button id="wl-add" class="tab">+ AJOUTER</button>
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">entrées whitelist manuelles</span></div>
+        <div class="term-body scroll"><table id="wl-table"></table></div>
+      </div>
     </section>
   </main>
   <footer class="hud-foot"><span id="clock"></span><span id="status">● LINKED</span></footer>

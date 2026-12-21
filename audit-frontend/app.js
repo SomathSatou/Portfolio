@@ -281,6 +281,72 @@ $('f-ev-unbanned').addEventListener('click', () => {
   loadEvents();
 });
 
+/* ─── whitelist ─── */
+async function loadWhitelist() {
+  const [wl, mode] = await Promise.all([
+    api('/audit/whitelist/'),
+    api('/audit/whitelist/mode/'),
+  ]);
+  const on = mode.mode === 'on';
+  $('wl-mode').textContent = on ? '■ DÉSACTIVER LE MODE WHITELIST' : '▶ ACTIVER LE MODE WHITELIST';
+  $('wl-mode').className = 'btn' + (on ? ' btn-danger' : '');
+  $('wl-status').innerHTML = on
+    ? '> <span class="t-green">MODE WHITELIST ACTIF</span> — port 22 filtré (whitelist + GitHub Actions + IPs légitimes)'
+    : '> mode whitelist inactif — SSH ouvert à toutes les IPs (bans actifs uniquement)';
+  table($('wl-table'),
+    ['IP/CIDR', 'NOTE', 'AJOUTÉ PAR', 'LE', 'ACTION'],
+    wl.results.map((w) => `<tr>
+      <td class="t-green">${esc(w.cidr)}</td>
+      <td>${esc(w.note || '—')}</td>
+      <td class="t-dim">${esc(w.added_by || '—')}</td>
+      <td class="t-dim">${fmtTs(w.created_at)}</td>
+      <td><button class="unban-btn wl-del" data-id="${w.id}">RETIRER</button></td></tr>`));
+}
+
+$('wl-mode').addEventListener('click', async () => {
+  const on = $('wl-mode').textContent.includes('DÉSACTIVER');
+  if (on && !confirm('Désactiver le mode whitelist ?\nLe port SSH redeviendra ouvert à toutes les IPs.')) return;
+  if (!on && !confirm('ACTIVER le mode whitelist SSH ?\n\nSeules les IPs whitelistées + GitHub Actions + IPs ayant déjà eu une session pourront se connecter en SSH.\n\n⚠ Vérifie que ton IP actuelle est dans la whitelist !')) return;
+  const r = await fetch(API + '/audit/whitelist/mode/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ mode: on ? 'off' : 'on' }),
+  });
+  const d = await r.json();
+  alert(d.detail || 'ok');
+  loadWhitelist();
+});
+
+$('wl-add').addEventListener('click', async () => {
+  const cidr = $('f-wl-cidr').value.trim();
+  if (!cidr) return;
+  const r = await fetch(API + '/audit/whitelist/add/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ cidr, note: $('f-wl-note').value.trim() }),
+  });
+  const d = await r.json();
+  if (!r.ok) return alert(d.detail || 'erreur');
+  $('f-wl-cidr').value = ''; $('f-wl-note').value = '';
+  loadWhitelist();
+});
+
+document.addEventListener('click', async (e) => {
+  if (!e.target.classList.contains('wl-del')) return;
+  if (!confirm('Retirer cette entrée de la whitelist ?')) return;
+  const r = await fetch(API + '/audit/whitelist/remove/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    body: JSON.stringify({ id: parseInt(e.target.dataset.id) }),
+  });
+  const d = await r.json();
+  if (!r.ok) alert(d.detail || 'erreur');
+  loadWhitelist();
+});
+
 function setPager(prefix, d) {
   const key = { sess: 'sessions', cmd: 'commands', ev: 'events', ban: 'bans' }[prefix];
   $(prefix + '-page').textContent = `page ${pager[key]} — ${d.count} entrées`;
@@ -324,7 +390,7 @@ for (const [id, fn, key] of [
 async function loadAll() {
   $('status').textContent = '● SYNC…';
   try {
-    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadBans(), loadUsers()]);
+    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadBans(), loadWhitelist(), loadUsers()]);
     $('status').textContent = '● LINKED';
   } catch (e) {
     $('status').textContent = '● ERREUR';

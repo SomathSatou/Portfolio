@@ -32,7 +32,11 @@ DB_GID = int(os.environ.get('DB_GID', '33'))  # www-data : lecture depuis Gunico
 
 # Firewall : ipset appliqué via iptables en tête de la chaîne INPUT de l'hôte
 IPSET = os.environ.get('BAN_IPSET', 'vps_audit_block')
+IPSET_ALLOW = os.environ.get('ALLOW_IPSET', 'vps_audit_allow')
 BANS_ENABLED = os.environ.get('BANS_ENABLED', '1') == '1'
+AUTOBAN_ENABLED = os.environ.get('AUTOBAN_ENABLED', '1') == '1'
+AUTOBAN_THRESHOLD = int(os.environ.get('AUTOBAN_THRESHOLD', '5'))
+AUTOBAN_WINDOW_MIN = int(os.environ.get('AUTOBAN_WINDOW_MIN', '10'))
 BLOCKLIST_INTERVAL = int(os.environ.get('BLOCKLIST_INTERVAL', str(6 * 3600)))
 BLOCKLISTS = {
     'blocklist.de-ssh': 'https://lists.blocklist.de/lists/ssh.txt',
@@ -139,6 +143,20 @@ CREATE TABLE IF NOT EXISTS ban_requests (
 
 CREATE TABLE IF NOT EXISTS blocklist_exceptions (
   ip TEXT PRIMARY KEY
+);
+
+CREATE TABLE IF NOT EXISTS whitelist (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  cidr TEXT NOT NULL,
+  note TEXT,
+  added_by TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
 );
 """
 
@@ -942,18 +960,140 @@ class Collector:
         log(f'blocklist sync: {len(wanted)} entrées actives '
             f'(+{len(manual)} bans manuels)')
 
+    # ---------- Whitelist + auto-ban ----------
+
+    def allow_entries(self):
+        """CIDRs autorisés : whitelist manuelle + GitHub Actions + IPs légitimes.
+
+        Les IPs ayant eu une session SSH réussie (90 j) sont incluses
+        automatiquement — c'est la protection anti-lockout de base.
+        """
+        entries = set()
+        for (cidr,) in self.conn.execute(
+                'SELECT cidr FROM whitelist WHERE active=1'):
+            try:
+                entries.add(str(ipaddress.ip_network(cidr, strict=False)))
+            except ValueError:
+                pass
+        for net in self.github_actions_nets():
+            entries.add(str(net))
+        cutoff = (datetime.now(tz=timezone.utc)
+                  - __import__('datetime').timedelta(days=90)).isoformat()
+        for (ip,) in self.conn.execute(
+                'SELECT DISTINCT ip FROM sessions '
+                'WHERE ip IS NOT NULL AND ip != ? AND login_at > ?',
+                ('', cutoff)):
+            try:
+                if ipaddress.ip_address(ip).is_global:
+                    entries.add(ip)
+            except ValueError:
+                pass
+        return entries
+
+    def _is_trusted(self, ip, allow_nets):
+        """IP présente dans un réseau de confiance (whitelist/legit/GH)."""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(addr in n for n in allow_nets)
+
+    def apply_ssh_whitelist(self):
+        """Mode whitelist SSH : port 22 réservé aux IPs de confiance.
+
+        Règles hôte (ordre dans INPUT) :
+          1) dport 22 + match allow -> ACCEPT
+          2) match block -> DROP  (existant)
+          3) dport 22 -> DROP
+        """
+        row = self.conn.execute(
+            "SELECT value FROM settings WHERE key='ssh_whitelist'").fetchone()
+        mode = row[0] if row else 'off'
+        allow_rule = ['-p', 'tcp', '--dport', '22', '-m', 'set',
+                      '--match-set', IPSET_ALLOW, 'src', '-j', 'ACCEPT']
+        drop_rule = ['-p', 'tcp', '--dport', '22', '-j', 'DROP']
+        if mode == 'on':
+            entries = sorted(self.allow_entries())
+            lines = [f'create {IPSET_ALLOW}_tmp hash:net -exist']
+            lines += [f'add {IPSET_ALLOW}_tmp {e} -exist' for e in entries]
+            lines += [f'swap {IPSET_ALLOW}_tmp {IPSET_ALLOW}',
+                      f'destroy {IPSET_ALLOW}_tmp']
+            r = self.run_host(['ipset', 'restore', '-exist'],
+                              input_data='\n'.join(lines) + '\n')
+            if r.returncode != 0:
+                log(f'allow ipset restore KO: {r.stderr.strip()[:200]}')
+                return
+            if not entries:
+                log('ATTENTION: whitelist SSH active mais set vide!')
+            if self.run_host(['iptables', '-C', 'INPUT'] + allow_rule
+                             ).returncode != 0:
+                self.run_host(['iptables', '-I', 'INPUT', '1'] + allow_rule)
+            if self.run_host(['iptables', '-C', 'INPUT'] + drop_rule
+                             ).returncode != 0:
+                self.run_host(['iptables', '-I', 'INPUT', '3'] + drop_rule)
+                log(f'whitelist SSH ACTIVE — {len(entries)} CIDR autorisés')
+        else:
+            for rule in (allow_rule, drop_rule):
+                self.run_host(['iptables', '-D', 'INPUT'] + rule)
+
+    def auto_ban(self):
+        """Bannit automatiquement les IPs avec trop d'échecs récents."""
+        allow_nets = []
+        for e in self.allow_entries():
+            try:
+                allow_nets.append(ipaddress.ip_network(e, strict=False))
+            except ValueError:
+                pass
+        cutoff = (datetime.now(tz=timezone.utc)
+                  - __import__('datetime').timedelta(
+                      minutes=AUTOBAN_WINDOW_MIN)).isoformat()
+        rows = self.conn.execute(
+            "SELECT ip, count(*) FROM auth_events "
+            "WHERE event_type IN ('failed_login','invalid_user') "
+            'AND occurred_at > ? GROUP BY ip HAVING count(*) >= ?',
+            (cutoff, AUTOBAN_THRESHOLD)).fetchall()
+        banned = {r[0] for r in self.conn.execute(
+            'SELECT DISTINCT ip FROM bans WHERE active=1')}
+        n = 0
+        for ip, cnt in rows:
+            if ip in banned or not self._is_bannable(ip) \
+                    or self._is_trusted(ip, allow_nets):
+                continue
+            open_sess = self.conn.execute(
+                'SELECT count(*) FROM sessions WHERE ip=? AND logout_at IS NULL',
+                (ip,)).fetchone()[0]
+            if open_sess:
+                continue
+            r = self.run_host(['ipset', 'add', IPSET, ip, '-exist'])
+            if r.returncode == 0:
+                self.conn.execute(
+                    'INSERT INTO bans (ip, active, source, reason, '
+                    'requested_by, created_at) VALUES (?,1,?,?,?,?)',
+                    (ip, 'autoban',
+                     f'{cnt} échecs en {AUTOBAN_WINDOW_MIN} min', 'collector',
+                     datetime.now(tz=timezone.utc).isoformat()))
+                banned.add(ip)
+                n += 1
+        if n:
+            self.conn.commit()
+            log(f'autoban: {n} IPs bannies (seuil {AUTOBAN_THRESHOLD}/'
+                f'{AUTOBAN_WINDOW_MIN}min)')
+
     def run_once(self):
         self.passwd = load_passwd()
         if BANS_ENABLED:
             self.ensure_firewall()
             self.process_ban_requests()
             self.sync_blocklists()
+            self.apply_ssh_whitelist()
         self.parse_auth_logs()
         self.parse_wtmp()
         self.parse_auditd()
         self.parse_histories()
         self.label_ips()
         self.enrich_geo()
+        if BANS_ENABLED and AUTOBAN_ENABLED:
+            self.auto_ban()
 
     def run(self):
         log(f'démarrage — db={DB_PATH} host={HOST_ROOT} interval={INTERVAL}s')

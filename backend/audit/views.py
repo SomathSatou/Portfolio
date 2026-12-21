@@ -12,12 +12,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import AuditBan, AuditCommand, AuditSession, AuthEvent
+from .models import AuditBan, AuditCommand, AuditSession, AuthEvent, WhitelistEntry
 from .serializers import (
     AuditBanSerializer,
     AuditCommandSerializer,
     AuditSessionSerializer,
     AuthEventSerializer,
+    WhitelistSerializer,
 )
 
 
@@ -277,6 +278,102 @@ class BanRemoveView(APIView):
                 (ip, 'unban', request.user.email, timezone.now().isoformat()))
         return Response({'detail': f'Déblocage de {ip} demandé — appliqué sous ~1 min.'},
                         status=status.HTTP_202_ACCEPTED)
+
+
+class WhitelistListView(AuditUnavailableMixin, generics.ListAPIView):
+    """Liste les entrées de whitelist actives + état du mode whitelist SSH."""
+
+    permission_classes = [IsAdminOnly]
+    serializer_class = WhitelistSerializer
+    pagination_class = AuditPagination
+
+    def get_queryset(self):
+        return WhitelistEntry.objects.using('audit').filter(
+            active=True).order_by('-created_at')
+
+
+class WhitelistAddView(APIView):
+    """Ajoute une IP/CIDR à la whitelist SSH."""
+
+    permission_classes = [IsAdminOnly]
+
+    def post(self, request):
+        cidr = str(request.data.get('cidr', '')).strip()
+        note = str(request.data.get('note', '')).strip()[:200]
+        try:
+            net = ipaddress.ip_network(cidr, strict=False)
+        except ValueError:
+            return Response({'detail': 'IP ou CIDR invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            cur.execute(
+                'INSERT INTO whitelist (cidr, note, added_by, created_at) '
+                'VALUES (?,?,?,?)',
+                (str(net), note, request.user.email,
+                 timezone.now().isoformat()))
+        return Response({'detail': f'{net} ajouté à la whitelist.'},
+                        status=status.HTTP_201_CREATED)
+
+
+class WhitelistRemoveView(APIView):
+    """Désactive une entrée de whitelist."""
+
+    permission_classes = [IsAdminOnly]
+
+    def post(self, request):
+        try:
+            entry_id = int(request.data.get('id'))
+        except (TypeError, ValueError):
+            return Response({'detail': 'id invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        updated = WhitelistEntry.objects.using('audit').filter(
+            id=entry_id).update(active=False)
+        if not updated:
+            return Response({'detail': 'entrée introuvable.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        return Response({'detail': 'entrée retirée — effective sous ~1 min.'})
+
+
+class WhitelistModeView(APIView):
+    """Active/désactive le mode whitelist SSH (port 22 réservé aux IPs de confiance)."""
+
+    permission_classes = [IsAdminOnly]
+
+    def get(self, request):
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            row = cur.execute(
+                "SELECT value FROM settings WHERE key='ssh_whitelist'"
+            ).fetchone()
+            allow_count = cur.execute(
+                'SELECT count(*) FROM whitelist WHERE active=1').fetchone()[0]
+        return Response({
+            'mode': row[0] if row else 'off',
+            'manual_entries': allow_count,
+        })
+
+    def post(self, request):
+        mode = 'on' if request.data.get('mode') in ('on', True, '1') else 'off'
+        if mode == 'on':
+            manual = WhitelistEntry.objects.using('audit').filter(
+                active=True).count()
+            legit = AuditSession.objects.using('audit').values(
+                'ip').distinct().count()
+            if manual == 0 and legit == 0:
+                return Response(
+                    {'detail': 'Aucune IP de confiance connue — activation refusée.'},
+                    status=status.HTTP_400_BAD_REQUEST)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            cur.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES "
+                "('ssh_whitelist', ?)", (mode,))
+        return Response({
+            'detail': f'Mode whitelist SSH {"ACTIVÉ" if mode == "on" else "désactivé"} '
+                      f'— appliqué sous ~1 min.',
+            'mode': mode,
+        })
 
 
 class AuditUsersView(APIView):

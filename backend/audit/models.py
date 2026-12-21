@@ -78,3 +78,18 @@ class AuditBan(models.Model):
         managed = False
         db_table = 'bans'
         ordering = ['-created_at']
+
+
+class WhitelistEntry(models.Model):
+    """Entrée de whitelist SSH (IP ou CIDR de confiance)."""
+
+    cidr = models.CharField(max_length=64)
+    note = models.CharField(max_length=255, null=True, blank=True)
+    added_by = models.CharField(max_length=128, null=True, blank=True)
+    active = models.BooleanField(default=True)
+    created_at = models.DateTimeField()
+
+    class Meta:
+        managed = False
+        db_table = 'whitelist'
+        ordering = ['-created_at']
