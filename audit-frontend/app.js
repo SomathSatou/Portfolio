@@ -214,6 +214,7 @@ async function loadEvents() {
   const p = new URLSearchParams({ page: pager.events, page_size: 50 });
   if ($('f-ev-type').value) p.set('type', $('f-ev-type').value);
   if ($('f-ev-ip').value) p.set('ip', $('f-ev-ip').value);
+  if ($('f-ev-unbanned').checked) p.set('exclude_banned', '1');
   const d = await api('/audit/auth-events/?' + p);
   table($('events-table'),
     ['HORODATAGE', 'TYPE', 'USER', 'IP', 'POSITION', 'ACTION'],
@@ -309,6 +310,7 @@ for (const [id, fn, key] of [
   ['f-cmd-q', loadCommands, 'commands'],
   ['f-ev-type', loadEvents, 'events'],
   ['f-ev-ip', loadEvents, 'events'],
+  ['f-ev-unbanned', loadEvents, 'events'],
   ['f-ban-ip', loadBans, 'bans'],
 ]) {
   $(id).addEventListener(id.startsWith('f-') && $(id).tagName === 'INPUT' ? 'input' : 'change',

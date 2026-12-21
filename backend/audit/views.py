@@ -142,6 +142,9 @@ class AuthEventListView(AuditUnavailableMixin, generics.ListAPIView):
             qs = qs.filter(username__icontains=user)
         if ip:
             qs = qs.filter(ip__icontains=ip)
+        if self.request.query_params.get('exclude_banned') == '1':
+            qs = qs.exclude(ip__in=AuditBan.objects.using('audit').filter(
+                active=True).values('ip'))
         return qs.order_by('-occurred_at')
 
 
