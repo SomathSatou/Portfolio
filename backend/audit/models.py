@@ -19,6 +19,7 @@ class AuditSession(models.Model):
     geo_lat = models.FloatField(null=True, blank=True)
     geo_lon = models.FloatField(null=True, blank=True)
     geo_isp = models.CharField(max_length=128, null=True, blank=True)
+    label = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         managed = False
@@ -54,6 +55,7 @@ class AuthEvent(models.Model):
     detail = models.TextField(null=True, blank=True)
     geo_country = models.CharField(max_length=64, null=True, blank=True)
     geo_city = models.CharField(max_length=128, null=True, blank=True)
+    label = models.CharField(max_length=64, null=True, blank=True)
 
     class Meta:
         managed = False

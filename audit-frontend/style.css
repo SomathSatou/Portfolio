@@ -233,6 +233,18 @@ tr:hover td { background: rgba(0, 255, 65, 0.07); }
 .t-red { color: var(--red); }
 .t-cmd { color: #d8ffd8; }
 
+.tag {
+  display: inline-block;
+  padding: 0 6px;
+  margin-left: 4px;
+  border: 1px solid var(--green-dim);
+  color: var(--green);
+  font-size: 10px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
 .pager {
   display: flex;
   gap: 14px;

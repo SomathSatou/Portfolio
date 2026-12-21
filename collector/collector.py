@@ -53,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   geo_lat REAL,
   geo_lon REAL,
   geo_isp TEXT,
+  label TEXT,
   dedup_key TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username, login_at);
@@ -82,6 +83,7 @@ CREATE TABLE IF NOT EXISTS auth_events (
   detail TEXT,
   geo_country TEXT,
   geo_city TEXT,
+  label TEXT,
   dedup_key TEXT UNIQUE
 );
 CREATE INDEX IF NOT EXISTS idx_events_ts ON auth_events(occurred_at);
@@ -247,6 +249,12 @@ class Collector:
         self.conn.execute('PRAGMA journal_mode=WAL')
         self.conn.execute('PRAGMA busy_timeout=30000')
         self.conn.executescript(SCHEMA)
+        # Migration douce : colonne label ajoutée après coup
+        for table in ('sessions', 'auth_events'):
+            cols = [r[1] for r in self.conn.execute(
+                f'PRAGMA table_info({table})')]
+            if 'label' not in cols:
+                self.conn.execute(f'ALTER TABLE {table} ADD COLUMN label TEXT')
         self.state = StateDB(self.conn)
         self.tracker = FileTracker(self.state)
         self.passwd = load_passwd()
@@ -604,7 +612,57 @@ class Collector:
                 pending_ts = None
         self.conn.commit()
 
-    # ---------- GeoIP ----------
+    # ---------- GeoIP + labels ----------
+
+    def github_actions_nets(self):
+        """Ranges CIDR officielles GitHub Actions (api.github.com/meta, cache 24h)."""
+        cached = self.state.get('github_actions_cidrs')
+        ts = self.state.get('github_actions_ts')
+        if not cached or not ts or time.time() - float(ts) > 86400:
+            try:
+                req = urllib.request.Request(
+                    'https://api.github.com/meta',
+                    headers={'User-Agent': 'vps-audit-collector'})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    meta = json.loads(resp.read())
+                cidrs = meta.get('actions', [])
+                self.state.set('github_actions_cidrs', json.dumps(cidrs))
+                self.state.set('github_actions_ts', str(time.time()))
+                cached = json.dumps(cidrs)
+            except Exception as exc:
+                log(f'github meta error: {exc}')
+        nets = []
+        for c in json.loads(cached) if cached else []:
+            try:
+                nets.append(ipaddress.ip_network(c))
+            except ValueError:
+                pass
+        return nets
+
+    def label_ips(self):
+        """Tague les IPs connues (GitHub Actions) sur sessions et auth_events."""
+        nets = self.github_actions_nets()
+        if not nets:
+            return
+        rows = self.conn.execute(
+            '''SELECT DISTINCT ip FROM sessions
+               WHERE ip IS NOT NULL AND ip != '' AND label IS NULL
+               UNION
+               SELECT DISTINCT ip FROM auth_events
+               WHERE ip IS NOT NULL AND ip != '' AND label IS NULL''').fetchall()
+        for (ip,) in rows:
+            try:
+                addr = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            if any(addr in n for n in nets):
+                self.conn.execute(
+                    'UPDATE sessions SET label=? WHERE ip=? AND label IS NULL',
+                    ('GitHub Actions', ip))
+                self.conn.execute(
+                    'UPDATE auth_events SET label=? WHERE ip=? AND label IS NULL',
+                    ('GitHub Actions', ip))
+        self.conn.commit()
 
     def enrich_geo(self):
         if not GEOIP_ENABLED:
@@ -680,6 +738,7 @@ class Collector:
         self.parse_wtmp()
         self.parse_auditd()
         self.parse_histories()
+        self.label_ips()
         self.enrich_geo()
 
     def run(self):

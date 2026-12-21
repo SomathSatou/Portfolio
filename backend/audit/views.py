@@ -175,7 +175,7 @@ class AuditSummaryView(APIView):
                 AuditSession.objects.using('audit')
                 .exclude(ip__isnull=True)
                 .exclude(ip='')
-                .values('ip', 'geo_country', 'geo_city')
+                .values('ip', 'geo_country', 'geo_city', 'label')
                 .annotate(last_seen=Max('login_at'), count=Count('id'))
                 .order_by('-last_seen')[:20]
             )

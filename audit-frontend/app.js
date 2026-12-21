@@ -52,7 +52,8 @@ function fmtDur(sec) {
 }
 function fmtGeo(s) {
   const parts = [s.geo_city, s.geo_country].filter(Boolean);
-  return parts.length ? esc(parts.join(', ')) : '<span class="t-dim">—</span>';
+  const geo = parts.length ? esc(parts.join(', ')) : '<span class="t-dim">—</span>';
+  return geo + (s.label ? ` <span class="tag">${esc(s.label)}</span>` : '');
 }
 
 /* ─── API ─── */
@@ -169,7 +170,7 @@ async function loadSummary() {
     ['IP', 'LOCALISATION', 'NB', 'VUE LE'],
     s.recent_ips.map((r) => `<tr>
       <td class="t-green">${esc(r.ip)}</td>
-      <td>${[r.geo_city, r.geo_country].filter(Boolean).map(esc).join(', ') || '—'}</td>
+      <td>${fmtGeo(r)}</td>
       <td>${r.count}</td>
       <td class="t-dim">${fmtTs(r.last_seen)}</td></tr>`));
 }

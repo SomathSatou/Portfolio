@@ -12,7 +12,7 @@ class AuditSessionSerializer(serializers.ModelSerializer):
             'id', 'username', 'uid', 'pid', 'source', 'tty', 'ip',
             'login_at', 'logout_at', 'duration_seconds', 'detail',
             'geo_country', 'geo_region', 'geo_city',
-            'geo_lat', 'geo_lon', 'geo_isp',
+            'geo_lat', 'geo_lon', 'geo_isp', 'label',
         ]
 
     def get_duration_seconds(self, obj):
@@ -35,5 +35,5 @@ class AuthEventSerializer(serializers.ModelSerializer):
         model = AuthEvent
         fields = [
             'id', 'event_type', 'username', 'ip', 'occurred_at',
-            'detail', 'geo_country', 'geo_city',
+            'detail', 'geo_country', 'geo_city', 'label',
         ]
