@@ -1,0 +1,295 @@
+/* AUDIT · automia — frontend Matrix (vanilla JS) */
+'use strict';
+
+const API = '/api';
+const LS = { access: 'audit_access', refresh: 'audit_refresh' };
+
+/* ─── Matrix rain ─── */
+(function rain() {
+  const c = document.getElementById('rain');
+  const ctx = c.getContext('2d');
+  const glyphs = 'アイウエオカキクケコサシスセソ0123456789$#@%&*+=<>;:';
+  let cols, drops;
+  function size() {
+    c.width = innerWidth;
+    c.height = innerHeight;
+    cols = Math.floor(c.width / 16);
+    drops = Array.from({ length: cols }, () => Math.random() * -50);
+  }
+  size();
+  addEventListener('resize', size);
+  (function frame() {
+    ctx.fillStyle = 'rgba(0,0,0,0.08)';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.font = '15px monospace';
+    for (let i = 0; i < cols; i++) {
+      const ch = glyphs[Math.random() * glyphs.length | 0];
+      ctx.fillStyle = Math.random() < 0.05 ? '#b6ffb6' : '#00ff41';
+      ctx.fillText(ch, i * 16, drops[i] * 16);
+      if (drops[i] * 16 > c.height && Math.random() > 0.975) drops[i] = 0;
+      drops[i]++;
+    }
+    requestAnimationFrame(frame);
+  })();
+})();
+
+/* ─── helpers ─── */
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g,
+  (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function fmtTs(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return d.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'medium' });
+}
+function fmtDur(sec) {
+  if (sec == null) return '—';
+  if (sec < 60) return sec + 's';
+  if (sec < 3600) return Math.floor(sec / 60) + 'm' + (sec % 60 ? (sec % 60) + 's' : '');
+  const h = Math.floor(sec / 3600);
+  return h + 'h' + String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+}
+function fmtGeo(s) {
+  const parts = [s.geo_city, s.geo_country].filter(Boolean);
+  return parts.length ? esc(parts.join(', ')) : '<span class="t-dim">—</span>';
+}
+
+/* ─── API ─── */
+async function api(path, opts = {}, retry = true) {
+  const res = await fetch(API + path, {
+    ...opts,
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + localStorage.getItem(LS.access),
+      ...(opts.headers || {}),
+    },
+  });
+  if (res.status === 401 && retry && localStorage.getItem(LS.refresh)) {
+    const ok = await refreshToken();
+    if (ok) return api(path, opts, false);
+  }
+  if (res.status === 401 || res.status === 403) {
+    if (path !== '/audit/login/') logout();
+    throw new Error('denied');
+  }
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+async function refreshToken() {
+  try {
+    const res = await fetch(API + '/auth/refresh/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh: localStorage.getItem(LS.refresh) }),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    localStorage.setItem(LS.access, data.access);
+    if (data.refresh) localStorage.setItem(LS.refresh, data.refresh);
+    return true;
+  } catch { return false; }
+}
+
+function logout() {
+  localStorage.removeItem(LS.access);
+  localStorage.removeItem(LS.refresh);
+  $('dash-view').classList.add('hidden');
+  $('login-view').classList.remove('hidden');
+}
+
+/* ─── login ─── */
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('login-error').textContent = '';
+  try {
+    const res = await fetch(API + '/audit/login/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: $('email').value,
+        password: $('password').value,
+      }),
+    });
+    if (!res.ok) throw new Error(res.status === 403
+      ? 'ACCESS DENIED — compte non autorisé'
+      : 'Erreur ' + res.status);
+    const data = await res.json();
+    localStorage.setItem(LS.access, data.access);
+    localStorage.setItem(LS.refresh, data.refresh);
+    $('login-view').classList.add('hidden');
+    $('dash-view').classList.remove('hidden');
+    loadAll();
+  } catch (err) {
+    $('login-error').textContent = '» ' + err.message;
+  }
+});
+$('logout').addEventListener('click', logout);
+
+/* ─── tabs ─── */
+document.querySelectorAll('.tab[data-tab]').forEach((b) =>
+  b.addEventListener('click', () => {
+    document.querySelectorAll('.tab[data-tab]').forEach((x) => x.classList.remove('active'));
+    b.classList.add('active');
+    document.querySelectorAll('.panel').forEach((p) => p.classList.add('hidden'));
+    $('tab-' + b.dataset.tab).classList.remove('hidden');
+  }));
+
+/* ─── state & loaders ─── */
+const pager = { sessions: 1, commands: 1, events: 1 };
+let users = [];
+
+function table(el, head, rows) {
+  el.innerHTML = '<thead><tr>' + head.map((h) => `<th>${h}</th>`).join('') +
+    '</tr></thead><tbody>' +
+    (rows.length ? rows.join('') :
+      `<tr><td colspan="${head.length}" class="t-dim">— aucune donnée —</td></tr>`) +
+    '</tbody>';
+}
+
+async function loadSummary() {
+  const s = await api('/audit/summary/');
+  $('stats').innerHTML = [
+    ['SESSIONS', s.total_sessions],
+    ['COMMANDES', s.total_commands],
+    ['ÉCHECS LOGIN', s.failed_logins, 'warn'],
+    ['UTILISATEURS', s.users.length],
+  ].map(([l, n, cls]) =>
+    `<div class="stat ${cls || ''}"><div class="num">${n}</div><div class="lbl">${l}</div></div>`).join('');
+
+  table($('users-table'),
+    ['USER', 'SESSIONS', 'COMMANDES', 'DERNIÈRE CONNEXION'],
+    s.users.map((u) => `<tr>
+      <td class="t-green">${esc(u.username)}</td>
+      <td>${u.sessions}</td><td>${u.commands}</td>
+      <td class="t-dim">${fmtTs(u.last_login)}</td></tr>`));
+
+  table($('ips-table'),
+    ['IP', 'LOCALISATION', 'NB', 'VUE LE'],
+    s.recent_ips.map((r) => `<tr>
+      <td class="t-green">${esc(r.ip)}</td>
+      <td>${[r.geo_city, r.geo_country].filter(Boolean).map(esc).join(', ') || '—'}</td>
+      <td>${r.count}</td>
+      <td class="t-dim">${fmtTs(r.last_seen)}</td></tr>`));
+}
+
+async function loadSessions() {
+  const p = new URLSearchParams({ page: pager.sessions, page_size: 50 });
+  if ($('f-sess-user').value) p.set('user', $('f-sess-user').value);
+  if ($('f-sess-ip').value) p.set('ip', $('f-sess-ip').value);
+  const d = await api('/audit/sessions/?' + p);
+  table($('sessions-table'),
+    ['USER', 'LOGIN', 'LOGOUT', 'DURÉE', 'IP', 'POSITION', 'SRC'],
+    d.results.map((s) => `<tr>
+      <td class="t-green">${esc(s.username)}</td>
+      <td>${fmtTs(s.login_at)}</td>
+      <td>${s.logout_at ? fmtTs(s.logout_at) : '<span class="t-green">● actif</span>'}</td>
+      <td class="t-dim">${fmtDur(s.duration_seconds)}</td>
+      <td>${esc(s.ip || '—')}</td>
+      <td>${fmtGeo(s)}</td>
+      <td class="t-dim">${esc(s.source)}</td></tr>`));
+  setPager('sess', d);
+}
+
+async function loadCommands() {
+  const p = new URLSearchParams({ page: pager.commands, page_size: 50 });
+  if ($('f-cmd-user').value) p.set('user', $('f-cmd-user').value);
+  if ($('f-cmd-source').value) p.set('source', $('f-cmd-source').value);
+  if ($('f-cmd-q').value) p.set('q', $('f-cmd-q').value);
+  const d = await api('/audit/commands/?' + p);
+  table($('commands-table'),
+    ['USER', 'HORODATAGE', 'COMMANDE', 'RUN_AS', 'SOURCE'],
+    d.results.map((c) => `<tr>
+      <td class="t-green">${esc(c.username)}</td>
+      <td class="t-dim">${fmtTs(c.executed_at)}</td>
+      <td class="t-cmd">${esc(c.command)}</td>
+      <td class="t-dim">${esc(c.run_as || '—')}</td>
+      <td class="t-dim">${esc(c.source)}</td></tr>`));
+  setPager('cmd', d);
+}
+
+async function loadEvents() {
+  const p = new URLSearchParams({ page: pager.events, page_size: 50 });
+  if ($('f-ev-type').value) p.set('type', $('f-ev-type').value);
+  if ($('f-ev-ip').value) p.set('ip', $('f-ev-ip').value);
+  const d = await api('/audit/auth-events/?' + p);
+  table($('events-table'),
+    ['HORODATAGE', 'TYPE', 'USER', 'IP', 'POSITION'],
+    d.results.map((e) => `<tr>
+      <td>${fmtTs(e.occurred_at)}</td>
+      <td class="${e.event_type === 'failed_login' ? 't-red' : 't-dim'}">${esc(e.event_type)}</td>
+      <td>${esc(e.username || '—')}</td>
+      <td class="t-green">${esc(e.ip || '—')}</td>
+      <td>${fmtGeo(e)}</td></tr>`));
+  setPager('ev', d);
+}
+
+function setPager(prefix, d) {
+  $(prefix + '-page').textContent =
+    `page ${pager[prefix === 'sess' ? 'sessions' : prefix === 'cmd' ? 'commands' : 'events']} — ${d.count} entrées`;
+  $(prefix + '-prev').disabled = !d.previous;
+  $(prefix + '-next').disabled = !d.next;
+}
+function bindPager(prefix, key, fn) {
+  $(prefix + '-prev').addEventListener('click', () => { if (pager[key] > 1) { pager[key]--; fn(); } });
+  $(prefix + '-next').addEventListener('click', () => { pager[key]++; fn(); });
+}
+bindPager('sess', 'sessions', loadSessions);
+bindPager('cmd', 'commands', loadCommands);
+bindPager('ev', 'events', loadEvents);
+
+async function loadUsers() {
+  const d = await api('/audit/users/');
+  users = d.users;
+  for (const sel of ['f-sess-user', 'f-cmd-user']) {
+    const cur = $(sel).value;
+    $(sel).innerHTML = '<option value="">— tous les users —</option>' +
+      users.map((u) => `<option>${esc(u)}</option>`).join('');
+    $(sel).value = cur;
+  }
+}
+
+for (const [id, fn, key] of [
+  ['f-sess-user', loadSessions, 'sessions'],
+  ['f-sess-ip', loadSessions, 'sessions'],
+  ['f-cmd-user', loadCommands, 'commands'],
+  ['f-cmd-source', loadCommands, 'commands'],
+  ['f-cmd-q', loadCommands, 'commands'],
+  ['f-ev-type', loadEvents, 'events'],
+  ['f-ev-ip', loadEvents, 'events'],
+]) {
+  $(id).addEventListener(id.startsWith('f-') && $(id).tagName === 'INPUT' ? 'input' : 'change',
+    () => { pager[key] = 1; fn(); });
+}
+
+async function loadAll() {
+  $('status').textContent = '● SYNC…';
+  try {
+    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadUsers()]);
+    $('status').textContent = '● LINKED';
+  } catch (e) {
+    $('status').textContent = '● ERREUR';
+  }
+}
+
+/* ─── auto-refresh + horloge ─── */
+let timer = null;
+$('autorefresh').addEventListener('click', () => {
+  const on = $('autorefresh').classList.toggle('on');
+  if (on) timer = setInterval(loadAll, 30000);
+  else clearInterval(timer);
+});
+setInterval(() => {
+  $('clock').textContent = new Date().toLocaleString('fr-FR', {
+    weekday: 'short', day: '2-digit', month: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}, 1000);
+
+/* ─── session existante ─── */
+if (localStorage.getItem(LS.access)) {
+  $('login-view').classList.add('hidden');
+  $('dash-view').classList.remove('hidden');
+  loadAll();
+}

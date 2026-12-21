@@ -33,8 +33,11 @@ Portfolio/
 │   ├── jdr/                     # Module JDR (API, modèles, services, migrations)
 │   │   ├── services/            # Services métier transactionnels
 │   │   └── management/commands/ # Commandes d’administration, dont audit_jdr_data
+│   ├── audit/                   # Audit VPS : sessions SSH + commandes (BDD sqlite 'audit' alimentée par le collecteur, modèles managed=False, accès is_staff uniquement)
 │   └── db.sqlite3               # SQLite dev database
-├── nginx/             # Nginx configuration (portfolio.conf)
+├── audit-frontend/    # SPA statique (vanilla JS, thème Matrix) servie sur audit.automia.org — aucun build
+├── collector/         # Collecteur d'audit (stdlib) tournant dans un conteneur Docker root : parse auth.log, wtmp, auditd, .bash_history → sqlite audit.db + GeoIP ip-api.com
+├── nginx/             # Nginx configuration (portfolio.conf, audit.conf)
 ├── systemd/           # Systemd service units (portfolio.service, daphne.service)
 ├── scripts/           # Server provisioning scripts (setup-services.sh)
 ├── start.ps1          # PowerShell: lance backend + frontend en parallèle
@@ -93,6 +96,11 @@ npm start
 - `GET  /api/projects/`      — Liste des projets (ReadOnlyModelViewSet)
 - `GET  /api/projects/{id}/`  — Détail projet
 - `POST /api/contact/`        — Envoi de message (`{ name, email, message, honeypot? }`)
+- `POST /api/audit/login/`    — Login audit (admin uniquement) → `{ access, refresh }`
+- `GET  /api/audit/summary/`  — Vue d'ensemble (stats par user, IPs récentes, totaux) — is_staff
+- `GET  /api/audit/sessions/` — Sessions SSH/su paginées (?user=&ip=&from=&to=) — is_staff
+- `GET  /api/audit/commands/` — Commandes paginées (?user=&q=&source=auditd|bash_history|sudo) — is_staff
+- `GET  /api/audit/auth-events/` — Échecs de login (?type=&user=&ip=) — is_staff
 
 Le frontend proxy `/api` vers `http://127.0.0.1:8000` via Vite (`vite.config.ts`).
 

@@ -1,0 +1,683 @@
+#!/usr/bin/env python3
+"""Collecteur d'audit VPS — parse auth.log, wtmp, auditd et .bash_history.
+
+Tourne dans un conteneur python:3.12-alpine avec la racine hôte montée
+en lecture seule sur $HOST_ROOT (défaut /host) et un volume writable
+$DB_DIR contenant audit.db (défaut /data/audit.db).
+
+Aucune dépendance externe : stdlib uniquement.
+"""
+
+import gzip
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import sqlite3
+import struct
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+
+HOST_ROOT = os.environ.get('HOST_ROOT', '/host').rstrip('/')
+DB_PATH = os.environ.get('DB_PATH', '/data/audit.db')
+INTERVAL = int(os.environ.get('COLLECT_INTERVAL', '60'))
+GEOIP_ENABLED = os.environ.get('GEOIP_ENABLED', '1') == '1'
+GEOIP_URL = os.environ.get('GEOIP_URL', 'http://ip-api.com/batch')
+DB_UID = int(os.environ.get('DB_UID', '0'))
+DB_GID = int(os.environ.get('DB_GID', '33'))  # www-data : lecture depuis Gunicorn
+
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo(os.environ.get('HOST_TZ', 'Europe/Paris'))
+except Exception:  # tzdata absent -> fallback UTC (décalage signalé au log)
+    LOCAL_TZ = timezone.utc
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL,
+  uid INTEGER,
+  pid INTEGER,
+  source TEXT NOT NULL,
+  tty TEXT,
+  ip TEXT,
+  login_at TEXT NOT NULL,
+  logout_at TEXT,
+  detail TEXT,
+  geo_country TEXT,
+  geo_region TEXT,
+  geo_city TEXT,
+  geo_lat REAL,
+  geo_lon REAL,
+  geo_isp TEXT,
+  dedup_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username, login_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_login ON sessions(login_at);
+
+CREATE TABLE IF NOT EXISTS commands (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL,
+  uid INTEGER,
+  run_as TEXT,
+  executed_at TEXT,
+  command TEXT NOT NULL,
+  cwd TEXT,
+  tty TEXT,
+  source TEXT NOT NULL,
+  dedup_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_commands_user ON commands(username, executed_at);
+CREATE INDEX IF NOT EXISTS idx_commands_ts ON commands(executed_at);
+
+CREATE TABLE IF NOT EXISTS auth_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_type TEXT NOT NULL,
+  username TEXT,
+  ip TEXT,
+  occurred_at TEXT NOT NULL,
+  detail TEXT,
+  geo_country TEXT,
+  geo_city TEXT,
+  dedup_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_events_ts ON auth_events(occurred_at);
+
+CREATE TABLE IF NOT EXISTS geo_cache (
+  ip TEXT PRIMARY KEY,
+  country TEXT, region TEXT, city TEXT,
+  lat REAL, lon REAL, isp TEXT,
+  fetched_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS collector_state (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);
+"""
+
+LOG_TS = re.compile(r'^(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\S+)\s+(.*)$')
+MONTHS = {m: i + 1 for i, m in enumerate(
+    ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'])}
+
+RE_ACCEPTED = re.compile(
+    r'^sshd\[(\d+)\]: Accepted \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
+RE_SSH_SESSION = re.compile(
+    r'^sshd\[(\d+)\]: pam_unix\(sshd:session\): session (opened|closed) for user (\S+)')
+RE_DISCONNECT = re.compile(
+    r'^sshd\[(\d+)\]: (?:Disconnected from user|Received disconnect|Connection closed)')
+RE_FAILED = re.compile(
+    r'^sshd\[(\d+)\]: Failed \S+ for (invalid user )?(\S+) from (\S+) port (\d+)')
+RE_INVALID = re.compile(r'^sshd\[(\d+)\]: Invalid user (\S+) from (\S+)')
+RE_SUDO_CMD = re.compile(
+    r'^sudo:\s+(\S+)\s+:\s+TTY=(\S+)\s+;\s+PWD=(\S+)\s+;\s+USER=(\S+)\s+;\s+COMMAND=(.*)$')
+RE_SU_OPEN = re.compile(
+    r'^su\[\d+\]: pam_unix\(su(?:-l)?:session\): session opened for user (\S+)(?:\(uid=\d+\))? by (\S+)')
+RE_SU_CLOSE = re.compile(
+    r'^su\[\d+\]: pam_unix\(su(?:-l)?:session\): session closed for user (\S+)')
+
+
+def log(msg):
+    print(f"[collector {datetime.now().isoformat(timespec='seconds')}] {msg}", flush=True)
+
+
+def local_ts_to_iso(mon, day, hh, mm, ss, reference=None):
+    """Convertit un timestamp syslog (année implicite, heure locale) en ISO UTC.
+
+    L'année est déduite de la date courante ; si la date calculée est dans le
+    futur (>1 jour), on retire un an (rotation de fin d'année).
+    """
+    ref = reference or datetime.now()
+    year = ref.year
+    try:
+        naive = datetime(year, MONTHS[mon], int(day), int(hh), int(mm), int(ss))
+    except (ValueError, KeyError):
+        return None
+    if (naive - ref).days > 1:
+        naive = naive.replace(year=year - 1)
+    return naive.replace(tzinfo=LOCAL_TZ).astimezone(timezone.utc).isoformat()
+
+
+class StateDB:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def get(self, key, default=None):
+        row = self.conn.execute(
+            'SELECT value FROM collector_state WHERE key=?', (key,)).fetchone()
+        return row[0] if row else default
+
+    def set(self, key, value):
+        self.conn.execute(
+            'INSERT OR REPLACE INTO collector_state (key, value) VALUES (?, ?)',
+            (key, str(value)))
+
+
+class FileTracker:
+    """Lecture incrémentale de fichiers avec gestion de rotation."""
+
+    def __init__(self, state):
+        self.state = state
+
+    def read_new(self, path):
+        """Retourne les nouvelles lignes du fichier, ou [] si rien de nouveau.
+
+        Détecte la rotation (inode change ou fichier réduit) et repart de zéro.
+        """
+        try:
+            st = os.stat(path)
+        except OSError:
+            return []
+        saved = self.state.get(f'offset:{path}')
+        offset = 0
+        if saved:
+            saved_inode, saved_size, saved_off = saved.split(':')
+            if int(saved_inode) == st.st_ino and int(saved_size) == st.st_size \
+                    and path.endswith('.gz'):
+                return []  # un .gz déjà lu ne change plus
+            if int(saved_inode) == st.st_ino and int(saved_size) <= st.st_size:
+                offset = int(saved_off)
+            # sinon : rotation ou troncature -> repartir de 0
+        opener = gzip.open if path.endswith('.gz') else open
+        try:
+            with opener(path, 'rt', errors='replace') as f:
+                if offset:
+                    f.seek(offset)
+                data = f.read()
+        except OSError:
+            return []
+        if not data:
+            return []
+        new_offset = st.st_size
+        self.state.set(f'offset:{path}', f'{st.st_ino}:{st.st_size}:{new_offset}')
+        return data.splitlines()
+
+
+def load_passwd():
+    """uid -> username depuis /etc/passwd de l'hôte."""
+    mapping = {}
+    try:
+        with open(f'{HOST_ROOT}/etc/passwd') as f:
+            for line in f:
+                parts = line.split(':')
+                if len(parts) >= 3:
+                    try:
+                        mapping[int(parts[2])] = parts[0]
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    return mapping
+
+
+def auth_log_files():
+    """Fichiers auth.log triés du plus ancien au plus récent."""
+    logdir = f'{HOST_ROOT}/var/log'
+    candidates = []
+    try:
+        for name in os.listdir(logdir):
+            if re.match(r'^auth\.log(\.\d+(\.gz)?)?$', name):
+                candidates.append(os.path.join(logdir, name))
+    except OSError:
+        return []
+
+    def order(path):
+        name = os.path.basename(path)
+        if name == 'auth.log':
+            return 9999  # courant en dernier
+        m = re.search(r'\.(\d+)', name)
+        return 9998 - int(m.group(1)) if m else 0
+    return sorted(candidates, key=order)
+
+
+class Collector:
+    def __init__(self):
+        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+        self.conn = sqlite3.connect(DB_PATH, timeout=30)
+        self.conn.execute('PRAGMA journal_mode=WAL')
+        self.conn.execute('PRAGMA busy_timeout=30000')
+        self.conn.executescript(SCHEMA)
+        self.state = StateDB(self.conn)
+        self.tracker = FileTracker(self.state)
+        self.passwd = load_passwd()
+        self.open_sessions = {}  # sshd pid -> session id
+
+    def uid_of(self, username):
+        for uid, name in self.passwd.items():
+            if name == username:
+                return uid
+        return None
+
+    # ---------- auth.log ----------
+
+    def parse_auth_logs(self):
+        for path in auth_log_files():
+            for line in self.tracker.read_new(path):
+                self._parse_auth_line(line)
+        self.conn.commit()
+
+    def _parse_auth_line(self, line):
+        m = LOG_TS.match(line)
+        if not m:
+            return
+        mon, day, hh, mm, ss, _host, rest = m.groups()
+        ts = local_ts_to_iso(mon, day, hh, mm, ss)
+        if not ts:
+            return
+
+        m = RE_ACCEPTED.match(rest)
+        if m:
+            pid, invalid, user, ip, port = m.groups()
+            if invalid:
+                self._auth_event('invalid_user', user, ip, ts, f'accepted? pid={pid}')
+                return
+            key = f'ssh-open:{pid}:{ts}'
+            try:
+                cur = self.conn.execute(
+                    '''INSERT INTO sessions
+                       (username, uid, pid, source, ip, login_at, dedup_key)
+                       VALUES (?,?,?,?,?,?,?)''',
+                    (user, self.uid_of(user), int(pid), 'ssh', ip, ts, key))
+                self.open_sessions[int(pid)] = cur.lastrowid
+            except sqlite3.IntegrityError:
+                row = self.conn.execute(
+                    'SELECT id FROM sessions WHERE dedup_key=?', (key,)).fetchone()
+                if row:
+                    self.open_sessions[int(pid)] = row[0]
+            return
+
+        m = RE_SSH_SESSION.match(rest)
+        if m:
+            pid, action, user = m.groups()
+            pid = int(pid)
+            if action == 'closed':
+                sid = self.open_sessions.get(pid)
+                if sid is None:
+                    row = self.conn.execute(
+                        '''SELECT id FROM sessions
+                           WHERE pid=? AND username=? AND logout_at IS NULL
+                           ORDER BY login_at DESC LIMIT 1''', (pid, user)).fetchone()
+                    sid = row[0] if row else None
+                if sid:
+                    self.conn.execute(
+                        'UPDATE sessions SET logout_at=? WHERE id=?', (ts, sid))
+                    self.open_sessions.pop(pid, None)
+            return
+
+        m = RE_DISCONNECT.match(rest)
+        if m:
+            pid = int(m.group(1))
+            sid = self.open_sessions.get(pid)
+            if sid is None:
+                row = self.conn.execute(
+                    '''SELECT id FROM sessions
+                       WHERE pid=? AND logout_at IS NULL
+                       ORDER BY login_at DESC LIMIT 1''', (pid,)).fetchone()
+                sid = row[0] if row else None
+            if sid:
+                self.conn.execute(
+                    'UPDATE sessions SET logout_at=? WHERE id=?', (ts, sid))
+                self.open_sessions.pop(pid, None)
+            return
+
+        m = RE_FAILED.match(rest)
+        if m:
+            _pid, invalid, user, ip, _port = m.groups()
+            self._auth_event('failed_login', user, ip, ts,
+                             'invalid user' if invalid else None)
+            return
+
+        m = RE_INVALID.match(rest)
+        if m:
+            _pid, user, ip = m.groups()
+            self._auth_event('invalid_user', user, ip, ts, None)
+            return
+
+        m = RE_SUDO_CMD.match(rest)
+        if m:
+            user, tty, pwd, run_as, cmd = m.groups()
+            key = 'sudo:' + hashlib.sha1(
+                f'{user}|{tty}|{pwd}|{run_as}|{cmd}|{ts}'.encode()).hexdigest()
+            self._command(user, run_as, ts, cmd.strip(), pwd, tty, 'sudo', key)
+            return
+
+        m = RE_SU_OPEN.match(rest)
+        if m:
+            target, caller = m.groups()
+            target = target.split('(')[0]
+            caller = caller.split('(')[0] or 'root'
+            key = f'su:{target}:{caller}:{ts}'
+            try:
+                self.conn.execute(
+                    '''INSERT INTO sessions
+                       (username, uid, source, login_at, detail, dedup_key)
+                       VALUES (?,?,?,?,?,?)''',
+                    (target, self.uid_of(target), 'su', ts,
+                     f'via su par {caller}', key))
+            except sqlite3.IntegrityError:
+                pass
+            return
+
+        m = RE_SU_CLOSE.match(rest)
+        if m:
+            user = m.group(1)
+            row = self.conn.execute(
+                '''SELECT id FROM sessions
+                   WHERE username=? AND source='su' AND logout_at IS NULL
+                   ORDER BY login_at DESC LIMIT 1''', (user,)).fetchone()
+            if row:
+                self.conn.execute(
+                    'UPDATE sessions SET logout_at=? WHERE id=?', (ts, row[0]))
+
+    def _auth_event(self, etype, user, ip, ts, detail):
+        key = 'ev:' + hashlib.sha1(
+            f'{etype}|{user}|{ip}|{ts}'.encode()).hexdigest()
+        try:
+            self.conn.execute(
+                '''INSERT INTO auth_events
+                   (event_type, username, ip, occurred_at, detail, dedup_key)
+                   VALUES (?,?,?,?,?,?)''',
+                (etype, user, ip, ts, detail, key))
+        except sqlite3.IntegrityError:
+            pass
+
+    def _command(self, user, run_as, ts, cmd, cwd, tty, source, key):
+        try:
+            self.conn.execute(
+                '''INSERT INTO commands
+                   (username, uid, run_as, executed_at, command, cwd, tty, source, dedup_key)
+                   VALUES (?,?,?,?,?,?,?,?,?)''',
+                (user, self.uid_of(user), run_as, ts, cmd, cwd, tty, source, key))
+        except sqlite3.IntegrityError:
+            pass
+
+    # ---------- wtmp ----------
+
+    UTMP_FMT = '<ii32s4s32s256shhiii4i20s'
+    UTMP_SIZE = 384
+    USER_PROCESS = 7
+    DEAD_PROCESS = 8
+
+    def parse_wtmp(self):
+        for name in ('wtmp.1', 'wtmp'):
+            path = f'{HOST_ROOT}/var/log/{name}'
+            lines = self._wtmp_records(path)
+            if not lines:
+                continue
+            for rtype, pid, line_, user, host, ts in lines:
+                if rtype == self.USER_PROCESS and user:
+                    ip = host if re.match(r'^\d+\.\d+\.\d+\.\d+$', host) else None
+                    key = f'wtmp:{pid}:{line_}:{ts}'
+                    try:
+                        cur = self.conn.execute(
+                            '''INSERT INTO sessions
+                               (username, uid, pid, source, tty, ip, login_at, dedup_key)
+                               VALUES (?,?,?,?,?,?,?,?)''',
+                            (user, self.uid_of(user), pid, 'wtmp', line_, ip, ts, key))
+                        self.open_sessions[f'w{pid}'] = cur.lastrowid
+                    except sqlite3.IntegrityError:
+                        row = self.conn.execute(
+                            'SELECT id FROM sessions WHERE dedup_key=?', (key,)).fetchone()
+                        if row:
+                            self.open_sessions[f'w{pid}'] = row[0]
+                elif rtype == self.DEAD_PROCESS:
+                    sid = self.open_sessions.pop(f'w{pid}', None)
+                    if sid is None:
+                        row = self.conn.execute(
+                            '''SELECT id FROM sessions
+                               WHERE pid=? AND logout_at IS NULL
+                               ORDER BY login_at DESC LIMIT 1''', (pid,)).fetchone()
+                        sid = row[0] if row else None
+                    if sid:
+                        self.conn.execute(
+                            'UPDATE sessions SET logout_at=? WHERE id=?', (ts, sid))
+        self.conn.commit()
+
+    def _wtmp_records(self, path):
+        """Lecture incrémentale de wtmp (append-only) — offset persistant."""
+        try:
+            st = os.stat(path)
+        except OSError:
+            return []
+        marker = self.state.get(f'wtmp:{path}')
+        offset = 0
+        if marker:
+            saved_inode, saved_off = marker.split(':')
+            if int(saved_inode) == st.st_ino and int(saved_off) <= st.st_size:
+                offset = int(saved_off)
+        try:
+            with open(path, 'rb') as f:
+                f.seek(offset)
+                data = f.read()
+        except OSError:
+            return []
+        self.state.set(f'wtmp:{path}', f'{st.st_ino}:{st.st_size}')
+        records = []
+        for off in range(0, len(data) - self.UTMP_SIZE + 1, self.UTMP_SIZE):
+            try:
+                r = struct.unpack(self.UTMP_FMT, data[off:off + self.UTMP_SIZE])
+            except struct.error:
+                continue
+            rtype, pid = r[0], r[1]
+            if rtype not in (self.USER_PROCESS, self.DEAD_PROCESS):
+                continue
+            line_ = r[2].split(b'\0')[0].decode('ascii', 'replace')
+            user = r[4].split(b'\0')[0].decode('utf-8', 'replace')
+            host = r[5].split(b'\0')[0].decode('utf-8', 'replace')
+            ts_sec = r[8]
+            if ts_sec <= 0:
+                continue
+            ts = datetime.fromtimestamp(ts_sec, tz=timezone.utc).isoformat()
+            records.append((rtype, pid, line_, user, host, ts))
+        return records
+
+    # ---------- auditd ----------
+
+    def parse_auditd(self):
+        auditdir = f'{HOST_ROOT}/var/log/audit'
+        try:
+            files = sorted(
+                (os.path.join(auditdir, n) for n in os.listdir(auditdir)
+                 if n.startswith('audit.log')),
+                key=lambda p: (os.path.basename(p) == 'audit.log', p))
+        except OSError:
+            return
+        events = {}
+        for path in files:
+            for line in self.tracker.read_new(path):
+                m = re.search(r'msg=audit\((\d+)\.\d+:(\d+)\)', line)
+                if not m:
+                    continue
+                eid = f'{m.group(1)}.{m.group(2)}'
+                ev = events.setdefault(eid, {})
+                if line.startswith('type=SYSCALL'):
+                    for kv in line.split():
+                        if '=' in kv:
+                            k, v = kv.split('=', 1)
+                            if k in ('auid', 'uid', 'tty', 'pid'):
+                                ev[k] = v
+                elif line.startswith('type=EXECVE'):
+                    ev['execve'] = line
+                elif line.startswith('type=CWD'):
+                    m2 = re.search(r'cwd="([^"]*)"', line)
+                    if m2:
+                        ev['cwd'] = m2.group(1)
+        for eid, ev in events.items():
+            if 'execve' not in ev or 'auid' not in ev:
+                continue
+            try:
+                auid = int(ev['auid'])
+            except ValueError:
+                continue
+            if auid < 1000 or auid == 4294967295:
+                continue
+            args = re.findall(r'a(\d+)=(?:"([^"]*)"|([0-9A-Fa-f]+)|(\S+))',
+                              ev['execve'])
+            if not args:
+                continue
+            parts = []
+            for _idx, quoted, hexed, bare in sorted(
+                    args, key=lambda a: int(a[0])):
+                if quoted:
+                    parts.append(quoted)
+                elif hexed:
+                    try:
+                        parts.append(bytes.fromhex(hexed).decode('utf-8', 'replace'))
+                    except ValueError:
+                        parts.append(hexed)
+                else:
+                    parts.append(bare)
+            cmd = ' '.join(parts)
+            if not cmd:
+                continue
+            sec = int(eid.split('.')[0])
+            ts = datetime.fromtimestamp(sec, tz=timezone.utc).isoformat()
+            try:
+                uid = int(ev.get('uid', auid))
+            except ValueError:
+                uid = auid
+            self._command(
+                self.passwd.get(auid, str(auid)),
+                self.passwd.get(uid, str(uid)),
+                ts, cmd, ev.get('cwd'), ev.get('tty'),
+                'auditd', f'auditd:{eid}')
+        self.conn.commit()
+
+    # ---------- bash_history ----------
+
+    def parse_histories(self):
+        candidates = [f'{HOST_ROOT}/root/.bash_history']
+        homes = f'{HOST_ROOT}/home'
+        try:
+            for d in os.listdir(homes):
+                candidates.append(os.path.join(homes, d, '.bash_history'))
+        except OSError:
+            pass
+        for path in candidates:
+            if not os.path.isfile(path):
+                continue
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            user = self.passwd.get(st.st_uid)
+            if not user:
+                user = os.path.basename(os.path.dirname(path))
+            pending_ts = None
+            for line in self.tracker.read_new(path):
+                line = line.rstrip('\n')
+                if not line.strip():
+                    continue
+                m = re.match(r'^#(\d{9,11})$', line.strip())
+                if m:
+                    pending_ts = datetime.fromtimestamp(
+                        int(m.group(1)), tz=timezone.utc).isoformat()
+                    continue
+                key = 'bh:' + hashlib.sha1(
+                    f'{path}|{line}'.encode('utf-8', 'replace')).hexdigest()
+                self._command(user, None, pending_ts, line, None, None,
+                              'bash_history', key)
+                pending_ts = None
+        self.conn.commit()
+
+    # ---------- GeoIP ----------
+
+    def enrich_geo(self):
+        if not GEOIP_ENABLED:
+            return
+        rows = self.conn.execute(
+            '''SELECT DISTINCT ip FROM sessions
+               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()
+        rows += self.conn.execute(
+            '''SELECT DISTINCT ip FROM auth_events
+               WHERE ip IS NOT NULL AND ip != '' AND geo_country IS NULL''').fetchall()
+        ips = {r[0] for r in rows}
+        results = {}
+        for row in self.conn.execute(
+                'SELECT ip, country, region, city, lat, lon, isp FROM geo_cache'):
+            results[row[0]] = row[1:]
+        todo = [ip for ip in ips if ip not in results]
+        for ip in todo:
+            try:
+                addr = ipaddress.ip_address(ip)
+                if addr.is_private or addr.is_loopback or addr.is_link_local:
+                    results[ip] = ('LAN', '', 'LAN', None, None, 'privée')
+            except ValueError:
+                continue
+        batch = [ip for ip in todo if ip not in results]
+        for i in range(0, min(len(batch), 200), 100):
+            chunk = batch[i:i + 100]
+            try:
+                req = urllib.request.Request(
+                    GEOIP_URL,
+                    data=json.dumps(
+                        [{'query': ip,
+                          'fields': 'status,country,regionName,city,lat,lon,isp,query'}
+                         for ip in chunk]).encode(),
+                    headers={'Content-Type': 'application/json'})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    payload = json.loads(resp.read())
+                for item in payload:
+                    ip = item.get('query')
+                    if item.get('status') == 'success':
+                        results[ip] = (
+                            item.get('country'), item.get('regionName'),
+                            item.get('city'), item.get('lat'), item.get('lon'),
+                            item.get('isp'))
+                    else:
+                        results[ip] = ('?', '', '?', None, None, None)
+            except Exception as exc:
+                log(f'geoip error: {exc}')
+                break
+            time.sleep(4)  # respecte la limite ip-api (15 req/min)
+        now = datetime.now(tz=timezone.utc).isoformat()
+        for ip, geo in results.items():
+            self.conn.execute(
+                '''INSERT OR REPLACE INTO geo_cache
+                   (ip, country, region, city, lat, lon, isp, fetched_at)
+                   VALUES (?,?,?,?,?,?,?,?)''',
+                (ip, *geo, now))
+        for ip, geo in results.items():
+            country, region, city, lat, lon, isp = geo
+            self.conn.execute(
+                '''UPDATE sessions SET geo_country=?, geo_region=?, geo_city=?,
+                   geo_lat=?, geo_lon=?, geo_isp=? WHERE ip=? AND geo_country IS NULL''',
+                (country, region, city, lat, lon, isp, ip))
+            self.conn.execute(
+                '''UPDATE auth_events SET geo_country=?, geo_city=?
+                   WHERE ip=? AND geo_country IS NULL''',
+                (country, city, ip))
+        self.conn.commit()
+
+    def run_once(self):
+        self.passwd = load_passwd()
+        self.parse_auth_logs()
+        self.parse_wtmp()
+        self.parse_auditd()
+        self.parse_histories()
+        self.enrich_geo()
+
+    def run(self):
+        log(f'démarrage — db={DB_PATH} host={HOST_ROOT} interval={INTERVAL}s')
+        while True:
+            try:
+                self.run_once()
+            except Exception as exc:
+                log(f'ERREUR cycle: {exc!r}')
+            try:
+                for suffix in ('', '-wal', '-shm'):
+                    p = DB_PATH + suffix
+                    if os.path.exists(p):
+                        os.chown(p, DB_UID, DB_GID)
+                        os.chmod(p, 0o664)
+            except OSError:
+                pass
+            time.sleep(INTERVAL)
+
+
+if __name__ == '__main__':
+    Collector().run()

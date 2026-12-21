@@ -1,0 +1,39 @@
+from rest_framework import serializers
+
+from .models import AuditCommand, AuditSession, AuthEvent
+
+
+class AuditSessionSerializer(serializers.ModelSerializer):
+    duration_seconds = serializers.SerializerMethodField()
+
+    class Meta:
+        model = AuditSession
+        fields = [
+            'id', 'username', 'uid', 'pid', 'source', 'tty', 'ip',
+            'login_at', 'logout_at', 'duration_seconds', 'detail',
+            'geo_country', 'geo_region', 'geo_city',
+            'geo_lat', 'geo_lon', 'geo_isp',
+        ]
+
+    def get_duration_seconds(self, obj):
+        if obj.login_at and obj.logout_at:
+            return max(0, int((obj.logout_at - obj.login_at).total_seconds()))
+        return None
+
+
+class AuditCommandSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuditCommand
+        fields = [
+            'id', 'username', 'uid', 'run_as', 'executed_at',
+            'command', 'cwd', 'tty', 'source',
+        ]
+
+
+class AuthEventSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AuthEvent
+        fields = [
+            'id', 'event_type', 'username', 'ip', 'occurred_at',
+            'detail', 'geo_country', 'geo_city',
+        ]

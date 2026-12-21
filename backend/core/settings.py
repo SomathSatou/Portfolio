@@ -49,6 +49,7 @@ ALLOWED_HOSTS = [
     'automia.org',
     'www.automia.org',
     'mail.automia.org',
+    'audit.automia.org',
 ]
 
 if _env_allowed_hosts:
@@ -74,6 +75,7 @@ INSTALLED_APPS = [
     'jdr',
     'muscu',
     'accounts',
+    'audit',
 ]
 
 MIDDLEWARE = [
@@ -154,6 +156,15 @@ else:
             },
         }
     }
+
+# Base d'audit VPS (SQLite, alimentée par le collecteur collector/collector.py)
+DATABASES['audit'] = {
+    'ENGINE': 'django.db.backends.sqlite3',
+    'NAME': os.getenv('AUDIT_DB_PATH', str(BASE_DIR / 'audit_data' / 'audit.db')),
+    'OPTIONS': {'timeout': 20},
+}
+
+DATABASE_ROUTERS = ['audit.routers.AuditRouter']
 
 
 # Password validation

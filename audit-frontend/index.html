@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>A U D I T — automia.org</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="rain"></canvas>
+<div class="scanlines"></div>
+
+<!-- ═══ LOGIN ═══ -->
+<div id="login-view" class="view">
+  <div class="terminal login-box">
+    <div class="term-bar">
+      <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+      <span class="term-title">root@audit:~$ ./authenticate</span>
+    </div>
+    <div class="term-body">
+      <pre class="ascii">
+  █████╗ ██╗   ██╗██████╗ ██╗████████╗
+ ██╔══██╗██║   ██║██╔══██╗██║╚══██╔══╝
+ ███████║██║   ██║██║  ██║██║   ██║
+ ██╔══██║██║   ██║██║  ██║██║   ██║
+ ██║  ██║╚██████╔╝██████╔╝██║   ██║
+ ╚═╝  ╚═╝ ╚═════╝ ╚═════╝ ╚═╝   ╚═╝</pre>
+      <p class="hint">> accès restreint — compte administrateur requis</p>
+      <form id="login-form">
+        <label>identifiant <span class="prompt">></span>
+          <input id="email" type="email" autocomplete="username" required>
+        </label>
+        <label>mot de passe <span class="prompt">></span>
+          <input id="password" type="password" autocomplete="current-password" required>
+        </label>
+        <button type="submit" class="btn">[ AUTHENTIFIER ]</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ DASHBOARD ═══ -->
+<div id="dash-view" class="view hidden">
+  <header class="hud">
+    <h1>AUDIT<span class="blink">_</span><small>automia.org — surveillance des accès</small></h1>
+    <nav>
+      <button class="tab active" data-tab="summary">OVERVIEW</button>
+      <button class="tab" data-tab="sessions">SESSIONS</button>
+      <button class="tab" data-tab="commands">COMMANDES</button>
+      <button class="tab" data-tab="events">ÉCHECS</button>
+      <span class="spacer"></span>
+      <button id="autorefresh" class="tab toggle" title="rafraîchissement auto">⟳ AUTO</button>
+      <button id="logout" class="tab">LOGOUT</button>
+    </nav>
+  </header>
+
+  <main>
+    <!-- overview -->
+    <section id="tab-summary" class="panel">
+      <div id="stats" class="stats"></div>
+      <div class="cols">
+        <div class="terminal grow">
+          <div class="term-bar"><span class="term-title">utilisateurs</span></div>
+          <div class="term-body"><table id="users-table"></table></div>
+        </div>
+        <div class="terminal grow">
+          <div class="term-bar"><span class="term-title">ips récentes</span></div>
+          <div class="term-body"><table id="ips-table"></table></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- sessions -->
+    <section id="tab-sessions" class="panel hidden">
+      <div class="filters">
+        <select id="f-sess-user"><option value="">— tous les users —</option></select>
+        <input id="f-sess-ip" placeholder="filtrer IP…">
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">sessions — connexions / déconnexions</span></div>
+        <div class="term-body scroll"><table id="sessions-table"></table></div>
+      </div>
+      <div class="pager"><button id="sess-prev">◀</button><span id="sess-page"></span><button id="sess-next">▶</button></div>
+    </section>
+
+    <!-- commands -->
+    <section id="tab-commands" class="panel hidden">
+      <div class="filters">
+        <select id="f-cmd-user"><option value="">— tous les users —</option></select>
+        <select id="f-cmd-source">
+          <option value="">— toutes sources —</option>
+          <option value="auditd">auditd</option>
+          <option value="bash_history">bash_history</option>
+          <option value="sudo">sudo</option>
+        </select>
+        <input id="f-cmd-q" placeholder="rechercher une commande…">
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">commandes exécutées</span></div>
+        <div class="term-body scroll"><table id="commands-table"></table></div>
+      </div>
+      <div class="pager"><button id="cmd-prev">◀</button><span id="cmd-page"></span><button id="cmd-next">▶</button></div>
+    </section>
+
+    <!-- auth events -->
+    <section id="tab-events" class="panel hidden">
+      <div class="filters">
+        <select id="f-ev-type">
+          <option value="">— tous types —</option>
+          <option value="failed_login">failed_login</option>
+          <option value="invalid_user">invalid_user</option>
+        </select>
+        <input id="f-ev-ip" placeholder="filtrer IP…">
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">échecs d'authentification</span></div>
+        <div class="term-body scroll"><table id="events-table"></table></div>
+      </div>
+      <div class="pager"><button id="ev-prev">◀</button><span id="ev-page"></span><button id="ev-next">▶</button></div>
+    </section>
+  </main>
+  <footer class="hud-foot"><span id="clock"></span><span id="status">● LINKED</span></footer>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

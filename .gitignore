@@ -75,3 +75,5 @@ __pycache__/
 # === SEO ===
 /public/sitemap.xml
 /public/robots.txt
+# === Audit VPS (base sqlite générée par le collecteur) ===
+backend/audit_data/
