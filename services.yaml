@@ -1,0 +1,122 @@
+# services.yaml — manifeste central de l'infrastructure du VPS automia (51.75.26.7)
+# Source unique de vérité : doc humaine, MCP, MOTD et audits lisent ce fichier.
+# Convention : chaque entrée = un service joignable ou un composant d'infrastructure.
+
+meta:
+  host: automia.org
+  ip: 51.75.26.7
+  os: Ubuntu 25.04 (kernel 6.14)
+  hw: 8 vCPU / 22 Go RAM / 193 Go disque (OVH)
+  maintainer: somath
+  updated: 2026-12-21
+
+# ─── Applications web (frontées par nginx + Let's Encrypt) ───
+apps:
+  - name: portfolio
+    domain: automia.org
+    url: https://automia.org
+    stack: React 19 + Vite (frontend/dist) · Django 5 + DRF + Gunicorn :8000 · Daphne :8001 (WS JDR) · MariaDB
+    auth: django (apps : accounts, api, jdr, muscu, idleone)
+    repo: AutomIA/Portfolio
+    systemd: portfolio.service + daphne.service
+    notes: vitrine publique + apps internes (jdr, muscu…)
+
+  - name: audit
+    domain: audit.automia.org
+    url: https://audit.automia.org
+    stack: SPA vanilla (audit-frontend/) · API /api/audit/* via Gunicorn :8000 · sqlite audit.db
+    auth: JWT Django, is_staff uniquement
+    repo: AutomIA/Portfolio
+    notes: supervision VPS (sessions, commandes, bans, whitelist SSH, knock)
+
+  - name: nextcloud
+    domain: nextcloud.automia.org
+    url: https://nextcloud.automia.org
+    stack: nextcloud:stable (docker) + postgres 16 + redis — ports 127.0.0.1:8084
+    auth: nextcloud (auto-gérée — hors périmètre auth Django)
+    deployed_by: WGorag
+    notes: fichiers, Deck, Collectives — ne JAMAIS passer derrière auth_request (partages publics + DAV)
+
+  - name: mail
+    domain: mail.automia.org
+    url: https://mail.automia.org
+    stack: Roundcube (php8.4-fpm) · postfix + dovecot + opendkim
+    auth: IMAP/boîtes mail (postfixadmin)
+    notes: postfixadmin sur postfixadmin.automia.org
+
+  - name: matomo
+    domain: matomo.automia.org
+    url: https://matomo.automia.org
+    stack: matomo:latest (docker :8083) + mariadb
+    auth: matomo propre
+    notes: analytics sans cookies du portfolio
+
+  - name: 6495prod
+    domain: 6495prod.com
+    url: https://6495prod.com
+    stack: conteneur book-6495prod (:8082)
+    auth: aucune (vitrine)
+
+  - name: minecraft-mods-zip
+    domain: automia.org
+    url: https://automia.org/ (chemin dédié)
+    stack: fichiers statiques nginx
+    auth: aucune
+
+# ─── Conteneurs ───
+containers:
+  - { name: satlabel-nextcloud-app-1, image: nextcloud:stable, ports: "127.0.0.1:8084" }
+  - { name: satlabel-nextcloud-db-1,  image: postgres:16 }
+  - { name: satlabel-nextcloud-redis-1, image: redis:7-alpine }
+  - { name: book-6495prod,            image: book-6495prod, ports: "127.0.0.1:8082" }
+  - { name: matomo,                   image: matomo:latest, ports: "127.0.0.1:8083" }
+  - { name: matomo-db,                image: mariadb:11 }
+  - { name: audit-collector,          image: python:3.12-alpine, privileged: true,
+      notes: "collecte auth.log/wtmp/auditd + firewall ipset vps_audit_block via nsenter" }
+  - { name: ollama,                   image: ollama/ollama:latest, ports: "127.0.0.1:11434",
+      notes: "standardiste Jarvis — qwen3.5:4b (~12 tok/s ; 9b inutilisable sur ce vCPU)" }
+  - { name: tailscale-jarvis,         image: tailscale/tailscale:latest,
+      notes: "TS_USERSPACE=false, netns partageable par --network container:" }
+
+# ─── Services host (systemd) ───
+host_services:
+  - { unit: nginx.service,        role: "reverse-proxy + TLS (certbot)" }
+  - { unit: postfix.service,      role: "smtp :25/:587" }
+  - { unit: dovecot.service,      role: "imap/pop3 :143/:993/:110/:995" }
+  - { unit: opendkim.service,     role: "signature DKIM mail" }
+  - { unit: php8.4-fpm.service,   role: "roundcube + postfixadmin" }
+  - { unit: mariadb.service,      role: "bdd prod portfolio" }
+  - { unit: redis-server.service, role: "cache/queues" }
+  - { unit: portfolio.service,    role: "gunicorn django :8000" }
+  - { unit: daphne.service,       role: "websockets JDR" }
+  - { unit: webhook.service,      role: "listener :9000 (déploiements?)" }
+  - { unit: auditd.service,       role: "audit execve auid>=1000" }
+  - { unit: "actions.runner.*.service", role: "GitHub Actions runner self-hosted" }
+
+# ─── Comptes ───
+users:
+  - { name: somath,           uid: 1001, role: admin,      ssh: clé + mot de passe, docker: true,  status: actif }
+  - { name: WGorag,           uid: 5002, role: collègue (nextcloud), ssh: clé,        docker: true,  status: actif }
+  - { name: akoia,            uid: 1004, role: amie (minecraft),     ssh: mot de passe, docker: false, status: actif }
+  - { name: prozengan,        uid: 1005, role: ami (cicd),            ssh: clé,        docker: false, status: actif }
+  - { name: portfolio-deploy, uid: 1006, role: déploiement GHA,       ssh: clé,        sudo: "mysqldump + deploy.sh + systemctl portfolio/daphne/nginx" }
+  - { name: minecraft,        uid: 1002, role: service legacy minemon, status: "verrouillé (mdp)" }
+  - { name: vmail,            uid: 5000, role: service mail,          shell: nologin }
+  - { name: ubuntu,           uid: 1000, role: "reliquat cloud-init", status: "VERROUILLÉ 2026-12-21 (sudo NOPASSWD révoqué)" }
+  - { name: deploy,           uid: 5001, role: "compte de service du runner GitHub Actions (créé par WGorag)",
+      status: "VERROUILLÉ 2026-12-21 (login bloqué, le service systemd tourne)" }
+  - { name: thomassaout,      uid: 1003, role: "doublon somath",      status: "VERROUILLÉ 2026-12-21" }
+
+# ─── Réseau privé ───
+tailnet:
+  tailnet: tail43198e.ts.net
+  nodes:
+    - { name: jarvis-vps,  ip: 100.126.182.41, role: "relai jarvis (ce VPS)" }
+    - { name: jarvis-pi,   ip: 100.96.168.25,  role: "satellite WoL LAN maison" }
+    - { name: furiosa,     ip: 100.125.144.97, role: "pc principal (pcbridge :8443 via serve)" }
+    - { name: fairphone-5-5g, ip: 100.89.95.34, role: "téléphone" }
+
+# ─── À venir (lots en cours) ───
+planned:
+  - { name: mcp,   domain: mcp.automia.org,   status: "lot 5 — MCP read-only agents" }
+  - { name: authz, path: /api/authz/check,    status: "lot 2 — nginx auth_request" }
