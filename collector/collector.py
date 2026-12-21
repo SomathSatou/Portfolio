@@ -156,8 +156,6 @@ CREATE TABLE IF NOT EXISTS whitelist (
   token TEXT,
   last_knock_at TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_whitelist_token
-  ON whitelist(token) WHERE token IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -327,6 +325,9 @@ class Collector:
                 ('last_knock_at', 'ALTER TABLE whitelist ADD COLUMN last_knock_at TEXT')):
             if col not in wl_cols:
                 self.conn.execute(ddl)
+        self.conn.execute(
+            'CREATE UNIQUE INDEX IF NOT EXISTS idx_whitelist_token '
+            'ON whitelist(token) WHERE token IS NOT NULL')
         self.state = StateDB(self.conn)
         self.tracker = FileTracker(self.state)
         self.passwd = load_passwd()
