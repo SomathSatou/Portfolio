@@ -799,6 +799,16 @@ class Collector:
                 log(f'iptables insert KO: {r.stderr.strip()}')
                 return False
             log(f'règle iptables DROP -> {IPSET} ajoutée')
+        # Après un reboot l'ipset est vide : forcer une resync complète
+        r = self.run_host(['ipset', 'list', IPSET, '-t'])
+        if 'Number of entries: 0' in r.stdout:
+            log('ipset vide — resync forcée')
+            now = datetime.now(tz=timezone.utc).isoformat()
+            for (ip,) in self.conn.execute(
+                    "SELECT DISTINCT ip FROM bans WHERE active=1 "
+                    "AND source='manual'"):
+                self.run_host(['ipset', 'add', IPSET, ip, '-exist'])
+            self.state.set('blocklist_ts', '0')
         return True
 
     def _is_bannable(self, ip):

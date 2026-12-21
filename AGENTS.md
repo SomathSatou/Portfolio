@@ -196,6 +196,7 @@ Les descriptions riches sont des composants React dans `components/Project/Desc*
 - Base `backend/audit_data/audit.db` (sqlite, dir `root:www-data` 2775) alimentée par le conteneur `audit-collector` :
   ```bash
   docker run -d --name audit-collector --restart unless-stopped \
+    --privileged --pid=host \
     -v /:/host:ro \
     -v /var/www/Portfolio/backend/audit_data:/data \
     -v /usr/share/zoneinfo:/usr/share/zoneinfo:ro \
@@ -203,6 +204,7 @@ Les descriptions riches sont des composants React dans `components/Project/Desc*
     -e DB_PATH=/data/audit.db -e DB_UID=0 -e DB_GID=33 -e COLLECT_INTERVAL=60 \
     python:3.12-alpine python /host/var/www/Portfolio/collector/collector.py
   ```
+- Le collecteur gère aussi le firewall : ipset `vps_audit_block` (hash:net) + règle `iptables -I INPUT -m set --match-set ... -j DROP` sur l'hôte via nsenter. Bans manuels (API `POST /api/audit/bans/{ban,unban}/` → `ban_requests`) + blocklists publiques (blocklist.de ssh, CINS Army, Spamhaus DROP/EDROP) resynchronisées toutes les 6h. Après reboot, l'ipset est vide → resync forcée.
 - `auditd` installé sur l'hôte via `collector/install_auditd.sh` (nsenter, règles execve `auid>=1000` clé `user_cmds`)
 - Le collecteur lit `/host/var/log/auth.log*`, `wtmp`, `audit.log*`, `home/*/.bash_history`, `root/.bash_history` → enrichit GeoIP via ip-api.com (batch)
 
