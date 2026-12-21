@@ -56,17 +56,32 @@ function fmtGeo(s) {
   return geo + (s.label ? ` <span class="tag">${esc(s.label)}</span>` : '');
 }
 
+/* ─── auth : session hub (cookie .automia.org) ou JWT legacy ─── */
+let sessionAuth = false;
+
+function csrfToken() {
+  const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+  return m ? m[1] : '';
+}
+
+function authHeaders() {
+  return sessionAuth
+    ? { 'X-CSRFToken': csrfToken() }
+    : { 'Authorization': 'Bearer ' + localStorage.getItem(LS.access) };
+}
+
 /* ─── API ─── */
 async function api(path, opts = {}, retry = true) {
   const res = await fetch(API + path, {
     ...opts,
+    credentials: 'same-origin',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access),
+      ...authHeaders(),
       ...(opts.headers || {}),
     },
   });
-  if (res.status === 401 && retry && localStorage.getItem(LS.refresh)) {
+  if (res.status === 401 && retry && !sessionAuth && localStorage.getItem(LS.refresh)) {
     const ok = await refreshToken();
     if (ok) return api(path, opts, false);
   }
@@ -94,6 +109,10 @@ async function refreshToken() {
 }
 
 function logout() {
+  if (sessionAuth) {
+    fetch(API + '/auth/session/logout/', { method: 'POST' }).catch(() => {});
+    sessionAuth = false;
+  }
   localStorage.removeItem(LS.access);
   localStorage.removeItem(LS.refresh);
   $('dash-view').classList.add('hidden');
@@ -248,8 +267,7 @@ async function banIp(ip) {
   if (!confirm(`Bannir ${ip} ?\n(tout le trafic entrant sera DROP)`)) return;
   const r = await fetch(API + '/audit/bans/ban/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ ip, reason: 'ban manuel' }),
   });
   const d = await r.json();
@@ -261,8 +279,7 @@ async function unbanIp(ip) {
   if (!confirm(`Débloquer ${ip} ?`)) return;
   const r = await fetch(API + '/audit/bans/unban/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ ip }),
   });
   const d = await r.json();
@@ -321,8 +338,7 @@ $('wl-mode').addEventListener('click', async () => {
   if (!on && !confirm('ACTIVER le mode whitelist SSH ?\n\nSeules les IPs whitelistées + GitHub Actions + IPs ayant déjà eu une session pourront se connecter en SSH.\n\n⚠ Vérifie que ton IP actuelle est dans la whitelist !')) return;
   const r = await fetch(API + '/audit/whitelist/mode/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ mode: on ? 'off' : 'on' }),
   });
   const d = await r.json();
@@ -335,8 +351,7 @@ $('wl-add').addEventListener('click', async () => {
   if (!cidr) return;
   const r = await fetch(API + '/audit/whitelist/add/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ cidr, note: $('f-wl-note').value.trim() }),
   });
   const d = await r.json();
@@ -350,8 +365,7 @@ $('wl-knock').addEventListener('click', async () => {
   if (note === null) return;
   const r = await fetch(API + '/audit/whitelist/add/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ kind: 'knock', note }),
   });
   const d = await r.json();
@@ -371,8 +385,7 @@ document.addEventListener('click', async (e) => {
   if (!confirm('Retirer cette entrée de la whitelist ?')) return;
   const r = await fetch(API + '/audit/whitelist/remove/', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json',
-      'Authorization': 'Bearer ' + localStorage.getItem(LS.access) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ id: parseInt(e.target.dataset.id) }),
   });
   const d = await r.json();
@@ -444,9 +457,25 @@ setInterval(() => {
   });
 }, 1000);
 
-/* ─── session existante ─── */
-if (localStorage.getItem(LS.access)) {
-  $('login-view').classList.add('hidden');
-  $('dash-view').classList.remove('hidden');
-  loadAll();
-}
+/* ─── session existante : hub AutomIA (cookie) puis JWT legacy ─── */
+(async () => {
+  try {
+    const r = await fetch(API + '/auth/me/', { credentials: 'same-origin' });
+    if (r.ok) {
+      const me = await r.json();
+      if (me.is_staff) {
+        sessionAuth = true;
+        await fetch(API + '/auth/csrf/');  // dépose le cookie csrftoken
+        $('login-view').classList.add('hidden');
+        $('dash-view').classList.remove('hidden');
+        loadAll();
+        return;
+      }
+    }
+  } catch { /* pas de session hub */ }
+  if (localStorage.getItem(LS.access)) {
+    $('login-view').classList.add('hidden');
+    $('dash-view').classList.remove('hidden');
+    loadAll();
+  }
+})();
