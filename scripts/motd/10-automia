@@ -3,6 +3,7 @@
 # /etc/automia/apps.json est régénéré par cron (export-apps-json.sh).
 
 C=$'\033[36m' G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' V=$'\033[35m' D=$'\033[90m' Z=$'\033[0m'
+USER=${USER:-${LOGNAME:-$(whoami)}}
 
 echo "${V}╔══════════════════════════════════════════════════════════════╗"
 printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 22 '' 'A U T O M I A' 23 ''
