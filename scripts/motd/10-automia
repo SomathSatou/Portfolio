@@ -6,16 +6,16 @@ C=$'\033[36m' G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' V=$'\033[35m' D=$'\033[9
 USER=${USER:-${LOGNAME:-$(whoami)}}
 
 echo "${V}╔══════════════════════════════════════════════════════════════╗"
-printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 22 '' 'A U T O M I A' 23 ''
+printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 24 '' 'A U T O M I A' 25 ''
 printf "${V}╚══════════════════════════════════════════════════════════════╝${Z}\n"
 
 cat << COW
 ${G}            (    )
             (oo)
-   )\.-----/(O O)      ${C}${USER} — $(hostname) · 51.75.26.7${Z}
-${G}  # ;       / u       ${D}uptime : $(uptime -p 2>/dev/null | sed 's/up //')${Z}
-${G}   (  .   |} )        ${Z}load $(cut -d' ' -f1-3 /proc/loadavg) · mem $(free -m | awk '/^Mem:/{printf "%d%%", $3/$2*100}') · disk $(df -h / | awk 'NR==2{print $5}')
-${G}    |/ \`.;|/;         ${Z}$(ps ax | wc -l) processus · $(apt list --upgradable 2>/dev/null | grep -c upgradable) mises à jour
+   )\.-----/(O O)       ${C}${USER} — $(hostname) · 51.75.26.7${Z}
+${G}  # ;       / u         ${D}uptime : $(uptime -p 2>/dev/null | sed 's/up //')${Z}
+${G}   (  .   |} )          ${Z}load $(cut -d' ' -f1-3 /proc/loadavg) · mem $(free -m | awk '/^Mem:/{printf "%d%%", $3/$2*100}') · disk $(df -h / | awk 'NR==2{print $5}')
+${G}    |/ \`.;|/;          ${Z}$(ps ax | wc -l) processus · $(apt list --upgradable 2>/dev/null | grep -c upgradable) mises à jour
 ${G}    "     " "${Z}
 COW
 
