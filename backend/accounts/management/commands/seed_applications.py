@@ -73,6 +73,14 @@ APPLICATIONS = [
         'description': 'Contexte VPS pour agents (Bearer par client, hors gate cookie)',
         'protected': False,
     },
+    {
+        'slug': 'jarvis',
+        'name': 'Jarvis',
+        'domain': 'jarvis.automia.org',
+        'url': 'https://jarvis.automia.org',
+        'description': 'Assistant vocal/standardiste (Open WebUI + relais -> pcbridge Furiosa)',
+        'protected': True,
+    },
 ]
 
 

@@ -63,6 +63,14 @@ apps:
     stack: fichiers statiques nginx
     auth: aucune
 
+  - name: jarvis
+    domain: jarvis.automia.org
+    url: https://jarvis.automia.org
+    stack: open-webui:0.13.4 (docker, 127.0.0.1:8085) · ollama qwen3.5:4b · jarvis-relay (netns tailscale-jarvis)
+    auth: gate authz.inc (Application slug jarvis) + compte Open WebUI
+    repo: CChaudeurdy/jarvis-pcbridge (relay/)
+    notes: standardiste sur VPS — mémoire locale (volume jarvis-relay-data), relais pcbridge Furiosa via tailscale serve :8443, réveil WoL via jarvis-pi:8877
+
 # ─── Conteneurs ───
 containers:
   - { name: satlabel-nextcloud-app-1, image: nextcloud:stable, ports: "127.0.0.1:8084" }
@@ -76,7 +84,11 @@ containers:
   - { name: ollama,                   image: ollama/ollama:latest, ports: "127.0.0.1:11434",
       notes: "standardiste Jarvis — qwen3.5:4b (~12 tok/s ; 9b inutilisable sur ce vCPU)" }
   - { name: tailscale-jarvis,         image: tailscale/tailscale:latest,
-      notes: "TS_USERSPACE=false, netns partageable par --network container:" }
+      notes: "TS_USERSPACE=false, netns partageable par --network container: ; serve :8443 -> openwebui:8080" }
+  - { name: openwebui,                image: ghcr.io/open-webui/open-webui:0.13.4, ports: "127.0.0.1:8085",
+      notes: "réseau jarvis — OLLAMA_BASE_URL=http://ollama:11434" }
+  - { name: jarvis-relay,             image: jarvis-relay (build local),
+      notes: "--network container:tailscale-jarvis :8770 — mémoire dans volume jarvis-relay-data" }
 
 # ─── Services host (systemd) ───
 host_services:
@@ -132,4 +144,4 @@ endpoints:
 
 # ─── À venir (lots en cours) ───
 planned:
-  - { name: authz, path: /api/auth/check, status: "infra prête — aucun vhost gaté" }
+  - { name: authz, path: /api/auth/check, status: "premier vhost gaté : jarvis.automia.org" }
