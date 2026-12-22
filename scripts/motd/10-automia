@@ -3,15 +3,17 @@
 # /etc/automia/apps.json est régénéré par cron (export-apps-json.sh).
 
 C=$'\033[36m' G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' V=$'\033[35m' D=$'\033[90m' Z=$'\033[0m'
-USER=${USER:-${LOGNAME:-$(whoami)}}
+LU=$(who -m 2>/dev/null | awk 'NR==1{print $1}')
+[ -z "$LU" ] && LU=$(who 2>/dev/null | tail -1 | awk '{print $1}')
+USER=${LU:-${USER:-${LOGNAME:-$(whoami)}}}
 
-echo "${V}╔══════════════════════════════════════════════════════════════╗"
-printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 24 '' 'A U T O M I A' 25 ''
-printf "${V}╚══════════════════════════════════════════════════════════════╝${Z}\n"
+echo "${V}╔$(printf '═%.0s' {1..78})╗"
+printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 32 '' 'A U T O M I A' 33 ''
+printf "${V}╚$(printf '═%.0s' {1..78})╝${Z}\n"
 
 cat << COW
 ${G}            (    )
-            (oo)
+             (oo)
    )\.-----/(O O)       ${C}${USER} — $(hostname) · 51.75.26.7${Z}
 ${G}  # ;       / u         ${D}uptime : $(uptime -p 2>/dev/null | sed 's/up //')${Z}
 ${G}   (  .   |} )          ${Z}load $(cut -d' ' -f1-3 /proc/loadavg) · mem $(free -m | awk '/^Mem:/{printf "%d%%", $3/$2*100}') · disk $(df -h / | awk 'NR==2{print $5}')
@@ -19,14 +21,15 @@ ${G}    |/ \`.;|/;          ${Z}$(ps ax | wc -l) processus · $(apt list --upgra
 ${G}    "     " "${Z}
 COW
 
-# Services clés
-SVC=""
+# Services clés — 2 lignes pour rester dans les 80 colonnes
+SVC=()
 for s in nginx docker postfix dovecot mariadb redis-server php8.4-fpm portfolio daphne; do
   st=$(systemctl is-active "$s" 2>/dev/null)
-  if [ "$st" = "active" ]; then SVC="$SVC ${G}▲${Z}$s"; else SVC="$SVC ${R}▽${Z}$s"; fi
+  if [ "$st" = "active" ]; then SVC+=("${G}▲${Z}$s"); else SVC+=("${R}▽${Z}$s"); fi
 done
-echo "${C}── services ───────────────────────────────────────────────────${Z}"
-echo " $SVC"
+echo "${C}── services $(printf '─%.0s' {1..68})${Z}"
+echo " ${SVC[@]:0:5}"
+echo " ${SVC[@]:5}"
 
 # Accès par compte — depuis /etc/automia/apps.json (export Django)
 if [ -r /etc/automia/apps.json ]; then
@@ -41,7 +44,7 @@ except Exception:
 if not entry:
     sys.exit(0)
 role = entry.get('role') or 'utilisateur'
-print(f'{C}── {role} ─────────────────────────────────────────────{Z}')
+print(f'{C}── {role} ' + '─' * (76 - len(role)) + f'{Z}')
 for app in entry.get('apps', []):
     if app.get('authorized'):
         mark, col = '✓', G
@@ -52,4 +55,4 @@ for app in entry.get('apps', []):
 PYEOF
 fi
 
-echo "${C}───────────────────────────────────────────────────────────────${Z}"
+echo "${C}$(printf '─%.0s' {1..80})${Z}"
