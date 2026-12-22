@@ -116,7 +116,20 @@ tailnet:
     - { name: furiosa,     ip: 100.125.144.97, role: "pc principal (pcbridge :8443 via serve)" }
     - { name: fairphone-5-5g, ip: 100.89.95.34, role: "téléphone" }
 
+# ─── MCP (agents) ───
+mcp:
+  endpoint: https://mcp.automia.org/api/infra/mcp/   # JSON-RPC 2.0, Bearer par client
+  fallback: https://automia.org/api/infra/mcp/       # même endpoint sur le domaine principal
+  auth: "Bearer token — registre mcp-clients.yaml (sha256 + whitelist outils)"
+  tools: [list_services, get_service, health, list_applications, list_docs, get_doc, get_infra_context]
+  audit: "chaque appel loggé dans audit.db (mcp_calls)"
+
+endpoints:
+  - { path: /api/infra/health/, public: true, desc: "santé VPS minimale (services, disque, load)" }
+  - { path: /llms.txt,           public: true, desc: "index agent-friendly" }
+  - { path: /api/audit/accounts/,      admin: true, desc: "inventaire comptes unix" }
+  - { path: /api/audit/accounts/action/, admin: true, desc: "lock/unlock/reset_password -> user_requests" }
+
 # ─── À venir (lots en cours) ───
 planned:
-  - { name: mcp,   domain: mcp.automia.org,   status: "lot 5 — MCP read-only agents" }
-  - { name: authz, path: /api/authz/check,    status: "lot 2 — nginx auth_request" }
+  - { name: authz, path: /api/auth/check, status: "infra prête — aucun vhost gaté" }

@@ -1,0 +1,54 @@
+#!/bin/bash
+# MOTD AutomIA — vache + état serveur + accès par utilisateur.
+# /etc/automia/apps.json est régénéré par cron (export-apps-json.sh).
+
+C=$'\033[36m' G=$'\033[32m' R=$'\033[31m' Y=$'\033[33m' V=$'\033[35m' D=$'\033[90m' Z=$'\033[0m'
+
+echo "${V}╔══════════════════════════════════════════════════════════════╗"
+printf "${V}║${Z}%*s%s%*s${V}║${Z}\n" 22 '' 'A U T O M I A' 23 ''
+printf "${V}╚══════════════════════════════════════════════════════════════╝${Z}\n"
+
+cat << COW
+${G}            (    )
+            (oo)
+   )\.-----/(O O)      ${C}${USER} — $(hostname) · 51.75.26.7${Z}
+${G}  # ;       / u       ${D}uptime : $(uptime -p 2>/dev/null | sed 's/up //')${Z}
+${G}   (  .   |} )        ${Z}load $(cut -d' ' -f1-3 /proc/loadavg) · mem $(free -m | awk '/^Mem:/{printf "%d%%", $3/$2*100}') · disk $(df -h / | awk 'NR==2{print $5}')
+${G}    |/ \`.;|/;         ${Z}$(ps ax | wc -l) processus · $(apt list --upgradable 2>/dev/null | grep -c upgradable) mises à jour
+${G}    "     " "${Z}
+COW
+
+# Services clés
+SVC=""
+for s in nginx docker postfix dovecot mariadb redis-server php8.4-fpm portfolio daphne; do
+  st=$(systemctl is-active "$s" 2>/dev/null)
+  if [ "$st" = "active" ]; then SVC="$SVC ${G}▲${Z}$s"; else SVC="$SVC ${R}▽${Z}$s"; fi
+done
+echo "${C}── services ───────────────────────────────────────────────────${Z}"
+echo " $SVC"
+
+# Accès par compte — depuis /etc/automia/apps.json (export Django)
+if [ -r /etc/automia/apps.json ]; then
+  python3 - "$USER" << 'PYEOF'
+import json, os, sys
+G, R, Y, D, C, Z = ('\033[32m','\033[31m','\033[33m','\033[90m','\033[36m','\033[0m')
+try:
+    data = json.load(open('/etc/automia/apps.json'))
+    entry = data.get('users', {}).get(sys.argv[1].lower())
+except Exception:
+    entry = None
+if not entry:
+    sys.exit(0)
+role = entry.get('role') or 'utilisateur'
+print(f'{C}── {role} ─────────────────────────────────────────────{Z}')
+for app in entry.get('apps', []):
+    if app.get('authorized'):
+        mark, col = '✓', G
+    else:
+        mark, col = '✗', R
+    url = app.get('url') or app.get('domain') or ''
+    print(f'  {col}{mark}{Z} {url:<35} {D}{app.get("name","")}{Z}')
+PYEOF
+fi
+
+echo "${C}───────────────────────────────────────────────────────────────${Z}"

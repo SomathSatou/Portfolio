@@ -433,10 +433,71 @@ for (const [id, fn, key] of [
     () => { pager[key] = 1; fn(); });
 }
 
+/* ─── comptes unix ─── */
+async function loadAccounts() {
+  const [acct, reqs] = await Promise.all([
+    api('/audit/accounts/'),
+    api('/audit/accounts/requests/'),
+  ]);
+  table($('acct-table'),
+    ['COMPTE', 'UID', 'SHELL', 'STATUT', 'CLÉS', 'DERNIER LOGIN', 'ÉCHECS', 'ACTIONS'],
+    acct.accounts.map((u) => {
+      const locked = u.locked;
+      const statut = locked
+        ? '<span class="t-red">VERROUILLÉ</span>'
+        : '<span class="t-green">actif</span>';
+      const actions =
+        `<button class="ban-btn acct-act" data-u="${esc(u.username)}" data-a="${locked ? 'unlock' : 'lock'}">${locked ? 'UNLOCK' : 'LOCK'}</button>` +
+        ` <button class="ban-btn acct-act" data-u="${esc(u.username)}" data-a="reset_password">RESET MDP</button>`;
+      return `<tr>
+        <td class="t-green">${esc(u.username)}</td>
+        <td class="t-dim">${u.uid}</td>
+        <td class="t-dim">${esc(u.shell || '—')}</td>
+        <td>${statut}</td>
+        <td class="t-dim">${u.has_keys ? 'oui' : '—'}</td>
+        <td class="t-dim">${fmtTs(u.last_login)}</td>
+        <td class="${u.failed_logins > 100 ? 't-red' : 't-dim'}">${u.failed_logins}</td>
+        <td>${actions}</td></tr>`;
+    }));
+  table($('acct-req-table'),
+    ['COMPTE', 'ACTION', 'STATUT', 'PAR', 'RÉSULTAT', 'ERREUR', 'FAIT LE'],
+    reqs.requests.map((r) => {
+      const res = r.result && r.result.startsWith('prev_shell')
+        ? '<span class="t-dim">—</span>'
+        : (r.result ? `<span class="t-yellow">${esc(r.result)}</span>` : '<span class="t-dim">—</span>');
+      const st = r.status === 'done' ? `<span class="t-green">${r.status}</span>`
+        : r.status === 'error' ? `<span class="t-red">${r.status}</span>`
+        : `<span class="t-yellow">${r.status}</span>`;
+      return `<tr>
+        <td>${esc(r.username)}</td>
+        <td>${esc(r.action)}</td>
+        <td>${st}</td>
+        <td class="t-dim">${esc(r.requested_by || '—')}</td>
+        <td>${res}</td>
+        <td class="t-dim">${esc(r.error || '—')}</td>
+        <td class="t-dim">${fmtTs(r.done_at)}</td></tr>`;
+    }));
+}
+
+document.addEventListener('click', async (e) => {
+  if (!e.target.classList.contains('acct-act')) return;
+  const u = e.target.dataset.u, a = e.target.dataset.a;
+  const labels = { lock: 'Verrouiller', unlock: 'Déverrouiller', reset_password: 'Regénérer le mot de passe de' };
+  if (!confirm(`${labels[a]} ${u} ?`)) return;
+  const r = await fetch(API + '/audit/accounts/action/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ username: u, action: a }),
+  });
+  const d = await r.json();
+  alert(d.detail || 'ok');
+  setTimeout(loadAccounts, 3000);
+});
+
 async function loadAll() {
   $('status').textContent = '● SYNC…';
   try {
-    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadBans(), loadWhitelist(), loadUsers()]);
+    await Promise.all([loadSummary(), loadSessions(), loadCommands(), loadEvents(), loadBans(), loadWhitelist(), loadUsers(), loadAccounts()]);
     $('status').textContent = '● LINKED';
   } catch (e) {
     $('status').textContent = '● ERREUR';

@@ -13,3 +13,4 @@ python-dotenv==1.1.1
 
 # Production uniquement (MariaDB) — nécessite libmariadb-dev / default-libmysqlclient-dev
 mysqlclient==2.2.8; sys_platform == "linux"
+PyYAML==6.0.2

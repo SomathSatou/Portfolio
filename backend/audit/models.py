@@ -96,3 +96,39 @@ class WhitelistEntry(models.Model):
         managed = False
         db_table = 'whitelist'
         ordering = ['-created_at']
+
+
+class UnixAccount(models.Model):
+    """Compte unix de l'hôte (inventaire collecté périodiquement)."""
+
+    username = models.CharField(max_length=64, primary_key=True)
+    uid = models.IntegerField(null=True, blank=True)
+    shell = models.CharField(max_length=128, null=True, blank=True)
+    locked = models.BooleanField(default=False)
+    has_keys = models.BooleanField(default=False)
+    last_login = models.DateTimeField(null=True, blank=True)
+    failed_logins = models.IntegerField(default=0)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'unix_users'
+        ordering = ['username']
+
+
+class UserRequest(models.Model):
+    """Demande d'action admin sur un compte (traitée par le collecteur)."""
+
+    username = models.CharField(max_length=64, db_index=True)
+    action = models.CharField(max_length=32)
+    status = models.CharField(max_length=16, default='pending')
+    requested_by = models.CharField(max_length=128, null=True, blank=True)
+    result = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField()
+    done_at = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'user_requests'
+        ordering = ['-created_at']

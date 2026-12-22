@@ -1,6 +1,9 @@
 from django.urls import path
 
 from .views import (
+    AccountActionView,
+    AccountListView,
+    AccountRequestsView,
     AuditLoginView,
     AuditSummaryView,
     AuditUsersView,
@@ -29,6 +32,9 @@ urlpatterns = [
     path('whitelist/mode/', WhitelistModeView.as_view(), name='audit-whitelist-mode'),
     path('summary/', AuditSummaryView.as_view(), name='audit-summary'),
     path('users/', AuditUsersView.as_view(), name='audit-users'),
+    path('accounts/', AccountListView.as_view(), name='audit-accounts'),
+    path('accounts/action/', AccountActionView.as_view(), name='audit-account-action'),
+    path('accounts/requests/', AccountRequestsView.as_view(), name='audit-account-requests'),
     path('sessions/', SessionListView.as_view(), name='audit-sessions'),
     path('commands/', CommandListView.as_view(), name='audit-commands'),
     path('auth-events/', AuthEventListView.as_view(), name='audit-auth-events'),

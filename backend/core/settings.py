@@ -76,6 +76,7 @@ INSTALLED_APPS = [
     'muscu',
     'accounts',
     'audit',
+    'infra',
 ]
 
 MIDDLEWARE = [

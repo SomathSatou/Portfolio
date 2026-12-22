@@ -13,12 +13,14 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
-from .models import AuditBan, AuditCommand, AuditSession, AuthEvent, WhitelistEntry
+from .models import AuditBan, AuditCommand, AuditSession, AuthEvent, UnixAccount, UserRequest, WhitelistEntry
 from .serializers import (
     AuditBanSerializer,
     AuditCommandSerializer,
     AuditSessionSerializer,
     AuthEventSerializer,
+    UnixAccountSerializer,
+    UserRequestSerializer,
     WhitelistSerializer,
 )
 
@@ -474,3 +476,89 @@ class AuditUsersView(APIView):
             return Response({'users': sorted(users)})
         except OperationalError:
             return Response({'users': []})
+
+
+class AccountListView(APIView):
+    """Liste les comptes unix de l'hôte (inventaire du collecteur)."""
+
+    permission_classes = [IsAdminOnly]
+
+    def get(self, request):
+        try:
+            accounts = UnixAccount.objects.using('audit').all()
+            return Response({
+                'accounts': UnixAccountSerializer(accounts, many=True).data,
+            })
+        except OperationalError:
+            return Response({'accounts': []})
+
+
+PROTECTED_ACCOUNTS = {'root', 'www-data', 'wwwrun', 'daemon', 'bin', 'sys',
+                      'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp',
+                      'proxy', 'backup', 'list', 'irc', 'nobody', 'systemd-network',
+                      'systemd-resolve', 'systemd-timesync', 'messagebus', 'syslog',
+                      'postfix', 'dovecot', 'dovenull', 'mysql', 'redis',
+                      'portfolio-deploy', 'deploy'}
+
+
+class AccountActionView(APIView):
+    """Demande une action sur un compte unix : lock | unlock | reset_password.
+
+    Insère une user_request traitée par le collecteur (~60 s).
+    Garde-fous : pas d'action sur les comptes système/services critiques.
+    """
+
+    permission_classes = [IsAdminOnly]
+
+    def post(self, request):
+        username = str(request.data.get('username', '')).strip()
+        action = str(request.data.get('action', '')).strip()
+        if action not in ('lock', 'unlock', 'reset_password'):
+            return Response({'detail': 'Action invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', username):
+            return Response({'detail': 'Nom de compte invalide.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        if username in PROTECTED_ACCOUNTS:
+            return Response(
+                {'detail': f'{username} est un compte protégé — action refusée.'},
+                status=status.HTTP_409_CONFLICT)
+        try:
+            exists = UnixAccount.objects.using('audit').filter(
+                username=username).exists()
+        except OperationalError:
+            exists = False
+        if not exists:
+            return Response({'detail': f'Compte {username} inconnu.'},
+                            status=status.HTTP_404_NOT_FOUND)
+        pending = UserRequest.objects.using('audit').filter(
+            username=username, status='pending').exists()
+        if pending:
+            return Response(
+                {'detail': 'Une demande est déjà en cours pour ce compte.'},
+                status=status.HTTP_409_CONFLICT)
+        from django.db import connections
+        with connections['audit'].cursor() as cur:
+            cur.execute(
+                'INSERT INTO user_requests (username, action, requested_by, '
+                "created_at) VALUES (?,?,?,?)",
+                (username, action, request.user.email,
+                 timezone.now().isoformat()))
+        return Response(
+            {'detail': f'{action} sur {username} demandé — appliqué sous ~1 min.'},
+            status=status.HTTP_202_ACCEPTED)
+
+
+class AccountRequestsView(APIView):
+    """Dernières demandes d'actions sur les comptes (statuts + résultats)."""
+
+    permission_classes = [IsAdminOnly]
+
+    def get(self, request):
+        try:
+            reqs = UserRequest.objects.using('audit').all()[:30]
+            return Response({
+                'requests': UserRequestSerializer(reqs, many=True).data,
+            })
+        except OperationalError:
+            return Response({'requests': []})

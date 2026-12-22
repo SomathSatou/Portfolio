@@ -101,6 +101,11 @@ npm start
 - `GET  /api/audit/sessions/` — Sessions SSH/su paginées (?user=&ip=&from=&to=) — is_staff
 - `GET  /api/audit/commands/` — Commandes paginées (?user=&q=&source=auditd|bash_history|sudo) — is_staff
 - `GET  /api/audit/auth-events/` — Échecs de login (?type=&user=&ip=) — is_staff
+- `GET  /api/audit/accounts/` — Inventaire comptes unix (collecteur) — is_staff
+- `POST /api/audit/accounts/action/` — lock/unlock/reset_password → `user_requests` — is_staff
+- `GET  /api/audit/accounts/requests/` — Statut des demandes comptes — is_staff
+- `GET  /api/infra/health/` — Santé VPS publique minimale (JSON)
+- `POST /api/infra/mcp/` — Endpoint MCP JSON-RPC (Bearer par client, `mcp-clients.yaml`)
 - `POST /api/auth/session/login/` — Login session (cookie `sessionid`, gate nginx)
 - `POST /api/auth/session/logout/` — Logout session
 - `GET  /api/auth/csrf/` — Dépose le cookie `csrftoken`

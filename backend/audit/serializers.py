@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import AuditBan, AuditCommand, AuditSession, AuthEvent, WhitelistEntry
+from .models import AuditBan, AuditCommand, AuditSession, AuthEvent, UnixAccount, UserRequest, WhitelistEntry
 
 
 class AuditSessionSerializer(serializers.ModelSerializer):
@@ -53,3 +53,17 @@ class WhitelistSerializer(serializers.ModelSerializer):
         model = WhitelistEntry
         fields = ['id', 'cidr', 'note', 'added_by', 'active', 'created_at',
                   'kind', 'token', 'last_knock_at']
+
+
+class UnixAccountSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UnixAccount
+        fields = ['username', 'uid', 'shell', 'locked', 'has_keys',
+                  'last_login', 'failed_logins', 'updated_at']
+
+
+class UserRequestSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UserRequest
+        fields = ['id', 'username', 'action', 'status', 'requested_by',
+                  'result', 'created_at', 'done_at', 'error']

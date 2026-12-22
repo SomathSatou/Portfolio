@@ -235,6 +235,7 @@ tr:hover td { background: rgba(0, 255, 65, 0.07); }
 .t-green { color: var(--green); }
 .t-dim { color: var(--green-dim); }
 .t-red { color: var(--red); }
+.t-yellow { color: #ffd24d; }
 .t-cmd { color: #d8ffd8; }
 
 .tag {

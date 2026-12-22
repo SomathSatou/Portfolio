@@ -52,6 +52,7 @@
       <button class="tab" data-tab="events">ÉCHECS</button>
       <button class="tab" data-tab="bans">BANNIES</button>
       <button class="tab" data-tab="whitelist">WHITELIST</button>
+      <button class="tab" data-tab="accounts">COMPTES</button>
       <span class="spacer"></span>
       <button id="autorefresh" class="tab toggle" title="rafraîchissement auto">⟳ AUTO</button>
       <button id="logout" class="tab">LOGOUT</button>
@@ -158,6 +159,17 @@
       <div class="terminal">
         <div class="term-bar"><span class="term-title">entrées whitelist manuelles</span></div>
         <div class="term-body scroll"><table id="wl-table"></table></div>
+      </div>
+    </section>
+    <section id="tab-accounts" class="panel hidden">
+      <p class="hint" style="margin-bottom:12px">> lock = usermod -L + shell nologin · unlock = restaure le shell d'avant · reset = nouveau mot de passe affiché une fois (le service systemd du compte n'est pas cassé)</p>
+      <div class="terminal" style="margin-bottom:16px">
+        <div class="term-bar"><span class="term-title">comptes de l'hôte</span></div>
+        <div class="term-body scroll"><table id="acct-table"></table></div>
+      </div>
+      <div class="terminal">
+        <div class="term-bar"><span class="term-title">demandes récentes</span></div>
+        <div class="term-body scroll"><table id="acct-req-table"></table></div>
       </div>
     </section>
   </main>

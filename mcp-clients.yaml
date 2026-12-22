@@ -1,0 +1,21 @@
+# Clients MCP — Bearer tokens (sha256) + whitelist d'outils par client.
+# Le token en clair n'est JAMAIS stocké ici : `sha256(token)` seulement.
+# Générer un client : python -c "import secrets,hashlib; t='mcp_'+secrets.token_urlsafe(32); print(t); print(hashlib.sha256(t.encode()).hexdigest())"
+#
+# Outils disponibles : list_services, get_service, health, list_applications,
+# list_docs, get_doc, get_infra_context — ou ["*"] pour tout.
+# Chaque appel est loggé dans audit.db (table mcp_calls : client, outil, args, ip).
+
+clients:
+  - id: jarvis
+    token_sha256: "4a4013a7aa80b60a4b70ddd967ec50110db307b88680cf95292919cd7621ff2c"
+    tools:
+      - list_services
+      - get_service
+      - health
+      - list_applications
+      - get_infra_context
+
+  - id: devin
+    token_sha256: "d18cf352130cc8ece878ce275fd43c036d0c5caf3a4e0cdaffe63911966da2f8"
+    tools: ["*"]

@@ -1,0 +1,27 @@
+# AutomIA — VPS personnel (51.75.26.7, OVH)
+
+> Infrastructure personnelle multi-services. Portfolio vitrine + API Django,
+> supervision d'audit, messagerie complète, Nextcloud, analytics et endpoint
+> MCP pour agents. Le manifeste de référence est `services.yaml` (dépôt
+> Portfolio). Ce fichier s'adresse aux agents LLM : commencez par le MCP.
+
+## Endpoint agent (MCP)
+
+- MCP JSON-RPC : https://mcp.automia.org/api/infra/mcp/ — `Authorization: Bearer <token>` (read-only, whitelist d'outils par client, appels audités)
+- Santé JSON : https://automia.org/api/infra/health/ (public)
+- Outils MCP : `list_services`, `get_service`, `health`, `list_applications`, `list_docs`, `get_doc`, `get_infra_context` (bundle one-shot)
+
+## Solutions hébergées
+
+- [Portfolio](https://automia.org): vitrine React + API Django (JDR, IRL RPG) — accès public
+- [Audit VPS](https://audit.automia.org): supervision sessions/commandes/bans — auth Django staff
+- [Nextcloud](https://nextcloud.automia.org): fichiers/Deck/Collectifs — auth propre
+- [Webmail](https://mail.automia.org): Roundcube — comptes mailbox
+- [PostfixAdmin](https://postfixadmin.automia.org): gestion boîtes — admin
+- [Matomo](https://matomo.automia.org): analytics — admin
+- [MCP AutomIA](https://mcp.automia.org): contexte VPS pour agents
+
+## Docs
+
+- `AGENTS.md` et `services.yaml` du dépôt Portfolio : lisibles via l'outil MCP `get_doc`
+- Auth inter-apps : `POST /api/auth/session/login/` (cookie *.automia.org), `GET /api/auth/check/` (gate nginx), `/interdit/` (403)

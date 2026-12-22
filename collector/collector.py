@@ -161,6 +161,46 @@ CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT
 );
+
+CREATE TABLE IF NOT EXISTS unix_users (
+  username TEXT PRIMARY KEY,
+  uid INTEGER,
+  shell TEXT,
+  locked INTEGER NOT NULL DEFAULT 0,
+  has_keys INTEGER NOT NULL DEFAULT 0,
+  last_login TEXT,
+  failed_logins INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS user_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  username TEXT NOT NULL,
+  action TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_by TEXT,
+  result TEXT,
+  created_at TEXT NOT NULL,
+  done_at TEXT,
+  error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS host_health (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  collected_at TEXT NOT NULL,
+  payload TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mcp_calls (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  client_id TEXT NOT NULL,
+  method TEXT,
+  tool TEXT,
+  arguments TEXT,
+  result_status TEXT,
+  called_at TEXT NOT NULL,
+  ip TEXT
+);
 """
 
 # Timestamps : ISO 8601 (Ubuntu 24.x) ou syslog legacy (Mon DD hh:mm:ss)
@@ -895,6 +935,149 @@ class Collector:
                  None if r.returncode == 0 else r.stderr.strip()[:500], rid))
         self.conn.commit()
 
+    # ---------- Comptes unix (inventaire + actions admin) ----------
+
+    def collect_unix_users(self):
+        """Inventaire des comptes de l'hôte (passwd + shadow + clés)."""
+        users = {}
+        try:
+            with open(f'{HOST_ROOT}/etc/passwd') as f:
+                for line in f:
+                    p = line.rstrip('\n').split(':')
+                    if len(p) < 7:
+                        continue
+                    try:
+                        uid = int(p[2])
+                    except ValueError:
+                        continue
+                    if uid == 0 or uid >= 1000:
+                        users[p[0]] = {'uid': uid, 'shell': p[6]}
+        except OSError as exc:
+            log(f'passwd illisible: {exc}')
+            return
+        locked = set()
+        try:
+            with open(f'{HOST_ROOT}/etc/shadow') as f:
+                for line in f:
+                    p = line.rstrip('\n').split(':')
+                    if len(p) > 1 and p[0] in users and p[1].startswith(('!', '*')):
+                        locked.add(p[0])
+        except OSError as exc:
+            log(f'shadow illisible: {exc}')
+        last_logins = dict(self.conn.execute(
+            'SELECT username, MAX(login_at) FROM sessions GROUP BY username'))
+        fails = dict(self.conn.execute(
+            "SELECT username, COUNT(*) FROM auth_events "
+            "WHERE event_type='failed_login' GROUP BY username"))
+        now = datetime.now(tz=timezone.utc).isoformat()
+        for name, info in users.items():
+            r = self.run_host(
+                ['test', '-s', f'/home/{name}/.ssh/authorized_keys'])
+            has_keys = 1 if r.returncode == 0 else 0
+            if name in ('root',):
+                r = self.run_host(
+                    ['test', '-s', '/root/.ssh/authorized_keys'])
+                has_keys = 1 if r.returncode == 0 else 0
+            self.conn.execute(
+                'INSERT OR REPLACE INTO unix_users (username, uid, shell, '
+                'locked, has_keys, last_login, failed_logins, updated_at) '
+                'VALUES (?,?,?,?,?,?,?,?)',
+                (name, info['uid'], info['shell'],
+                 1 if name in locked else 0, has_keys,
+                 last_logins.get(name), fails.get(name, 0), now))
+        self.conn.commit()
+
+    def process_user_requests(self):
+        """Traite les demandes d'admin des comptes (lock/unlock/reset mdp)."""
+        rows = self.conn.execute(
+            "SELECT id, username, action FROM user_requests "
+            "WHERE status='pending' ORDER BY id").fetchall()
+        for rid, username, action in rows:
+            now = datetime.now(tz=timezone.utc).isoformat()
+            result = None
+            error = None
+            try:
+                exists = self.conn.execute(
+                    'SELECT shell FROM unix_users WHERE username=?',
+                    (username,)).fetchone()
+                if not exists:
+                    error = f'compte {username!r} inconnu'
+                elif action == 'lock':
+                    prev_shell = exists[0]
+                    r1 = self.run_host(['usermod', '-L', username])
+                    r2 = self.run_host(
+                        ['usermod', '-s', '/usr/sbin/nologin', username])
+                    if r1.returncode == 0 and r2.returncode == 0:
+                        result = f'prev_shell={prev_shell}'
+                    else:
+                        error = (r1.stderr or r2.stderr).strip()[:300]
+                elif action == 'unlock':
+                    prev = self.conn.execute(
+                        "SELECT result FROM user_requests "
+                        "WHERE username=? AND action='lock' AND "
+                        "result LIKE 'prev_shell=%' "
+                        'ORDER BY id DESC LIMIT 1', (username,)).fetchone()
+                    shell = (prev[0].split('=', 1)[1] if prev
+                             else '/bin/bash')
+                    r1 = self.run_host(['usermod', '-U', username])
+                    r2 = self.run_host(['usermod', '-s', shell, username])
+                    if r1.returncode != 0 or r2.returncode != 0:
+                        error = (r1.stderr or r2.stderr).strip()[:300]
+                elif action == 'reset_password':
+                    import secrets
+                    newpw = secrets.token_urlsafe(9)
+                    r = self.run_host(
+                        ['chpasswd'],
+                        input_data=f'{username}:{newpw}\n')
+                    if r.returncode == 0:
+                        result = newpw
+                    else:
+                        error = r.stderr.strip()[:300]
+                else:
+                    error = f'action {action!r} inconnue'
+            except Exception as exc:
+                error = repr(exc)[:300]
+            self.conn.execute(
+                "UPDATE user_requests SET status=?, done_at=?, result=?, "
+                "error=? WHERE id=?",
+                ('done' if error is None else 'error', now, result,
+                 error, rid))
+        self.conn.commit()
+
+    def collect_host_health(self):
+        """Snapshot santé hôte (docker, disque, charge) pour l'API/MCP."""
+        payload = {'collected_at':
+                   datetime.now(tz=timezone.utc).isoformat()}
+        checks = {
+            'docker': ['docker', 'ps', '--format',
+                       '{{.Names}}|{{.Status}}'],
+            'disk': ['df', '-h', '/'],
+            'mem': ['free', '-m'],
+            'load': ['cat', '/proc/loadavg'],
+            'uptime': ['uptime', '-p'],
+        }
+        for key, cmd in checks.items():
+            try:
+                r = self.run_host(cmd)
+                payload[key] = r.stdout.strip() if r.returncode == 0 \
+                    else f'ERR:{r.stderr.strip()[:200]}'
+            except Exception as exc:
+                payload[key] = f'ERR:{exc!r}'
+        services = {}
+        for svc in ('nginx', 'docker', 'mariadb', 'redis-server', 'postfix',
+                    'dovecot', 'php8.4-fpm', 'portfolio', 'daphne'):
+            r = self.run_host(['systemctl', 'is-active', svc])
+            services[svc] = r.stdout.strip() or 'unknown'
+        payload['services'] = services
+        self.conn.execute(
+            'INSERT INTO host_health (collected_at, payload) VALUES (?,?)',
+            (payload['collected_at'], json.dumps(payload)))
+        # garde les 200 derniers snapshots
+        self.conn.execute(
+            'DELETE FROM host_health WHERE id NOT IN '
+            '(SELECT id FROM host_health ORDER BY id DESC LIMIT 200)')
+        self.conn.commit()
+
     def _fetch_blocklist(self, url):
         try:
             req = urllib.request.Request(
@@ -1114,6 +1297,9 @@ class Collector:
         self.enrich_geo()
         if BANS_ENABLED and AUTOBAN_ENABLED:
             self.auto_ban()
+        self.collect_unix_users()
+        self.collect_host_health()
+        self.process_user_requests()
 
     def run(self):
         log(f'démarrage — db={DB_PATH} host={HOST_ROOT} interval={INTERVAL}s')
