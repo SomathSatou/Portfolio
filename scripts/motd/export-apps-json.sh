@@ -28,6 +28,6 @@ for u in User.objects.filter(is_active=True):
         ],
     }
 import sys; sys.stdout.write(json.dumps(out))
-" > "$OUT.tmp"
+" | sed -n '/^{/,$p' > "$OUT.tmp"
 mv "$OUT.tmp" "$OUT"
 chmod 644 "$OUT"
